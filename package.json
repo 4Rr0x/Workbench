@@ -29,8 +29,8 @@
     "url": "https://github.com/Anvilary/Workbench/issues"
   },
   "funding": {
-    "type": "buymeacoffee",
-    "url": "https://buymeacoffee.com/cvelasquez"
+    "type": "github",
+    "url": "https://github.com/sponsors/alteixeira20"
   },
   "packageManager": "pnpm@12.21.0",
   "engines": {

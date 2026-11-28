@@ -198,3 +198,49 @@ test('UI-01: focus borders consistency: input and textarea focus rules do not pr
   assert.ok(destInputMatch, 'Should find .wb-browser-dest-input:focus rule');
   assert.ok(destInputMatch[1].includes('outline: none'), '.wb-browser-dest-input:focus must have outline: none');
 });
+
+test('WB-14: Settings About and Shortcuts provide canonical support link without once-per-version notification banner', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { setLocale } = await import('../../../src/i18n/index.ts');
+  const { AboutSettingsSection } = await import('../../../src/features/settings/sections/AboutSettingsSection.tsx');
+  const { ShortcutsDialog } = await import('../../../src/features/settings/ShortcutsDialog.tsx');
+  const supportMod = await import('../../../src/features/settings/support.ts');
+
+  await setLocale('en');
+  assert.equal(supportMod.SUPPORT_URL, 'https://github.com/sponsors/alteixeira20');
+  assert.equal('shouldShowSupportNotice' in supportMod, false);
+  assert.equal('SUPPORT_NOTICE_STORAGE_KEY' in supportMod, false);
+
+  const aboutHtml = renderToStaticMarkup(
+    React.createElement(AboutSettingsSection, {
+      runtime: { displayVersion: '0.8.1', electronVersion: '45.2.0', platform: 'linux-x64' },
+      highlightedCardId: null,
+    }),
+  );
+  assert.match(aboutHtml, /href="https:\/\/github\.com\/sponsors\/alteixeira20"/);
+  assert.match(aboutHtml, /target="_blank"/);
+  assert.match(aboutHtml, /rel="noreferrer noopener"/);
+  assert.match(aboutHtml, /Support Workbench/);
+
+  const shortcutsHtml = renderToStaticMarkup(
+    React.createElement(ShortcutsDialog, { agent: null, onClose: () => {} }),
+  );
+  assert.match(shortcutsHtml, /href="https:\/\/github\.com\/sponsors\/alteixeira20"/);
+  assert.doesNotMatch(shortcutsHtml, /☕|buymeacoffee/);
+
+  const catalog = buildSettingsSearchCatalog({
+    visibleTabs: ALL_TABS,
+    onOpenVault: null,
+    onOpenRemote: null,
+    shellChoices: [],
+    searchEngines: DEFAULT_SEARCH_ENGINES,
+    favorites: [],
+    agents: [],
+    shouldOfferPanels: false,
+    electronVersion: '45.2.0',
+    displayVersion: '0.8.1',
+  });
+  const sponsorMatches = filterSettingsSearchCatalog(catalog, 'sponsor');
+  assert.ok(sponsorMatches.some(item => item.tabId === 'about' && item.targetId === 'setting-card-about'));
+});

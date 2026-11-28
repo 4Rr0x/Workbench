@@ -79,6 +79,7 @@ test('i18n completeness: all settings keys exist across all 9 locales', () => {
     'settings.about.runtime',
     'settings.about.platform',
     'settings.about.github',
+    'settings.about.support',
     'settings.cli.available',
   ];
 

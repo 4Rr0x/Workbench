@@ -292,7 +292,7 @@ export function buildSettingsSearchCatalog({
     categoryName: t('settings.category.about'),
     title: t('settings.about.app'),
     description: `${t('settings.about.version')} ${displayVersion} - Electron ${electronVersion}`,
-    keywords: ['about', 'version', 'electron', 'platform', 'runtime', 'specifications', 'git', 'release'],
+    keywords: ['about', 'version', 'electron', 'platform', 'runtime', 'specifications', 'git', 'release', 'support', 'sponsor', 'funding'],
   });
 
   if (shouldOfferPanels && panels) {

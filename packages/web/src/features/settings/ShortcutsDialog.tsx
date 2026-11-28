@@ -111,9 +111,9 @@ export function ShortcutsDialog({ agent, onClose }: ShortcutsDialogProps): JSX.E
 
           <p className="modal-hint">{tRich('shortcuts.altNumber')}</p>
 
-          {/* Como apoyar el proyecto, siempre a mano: el cartel de §6.28 se muestra una vez. */}
+          {/* Permanently accessible support link. */}
           <p className="modal-hint support-hint">
-            <span aria-hidden="true">☕</span> {t('support.notice')}{' '}
+            {t('support.notice')}{' '}
             <a href={SUPPORT_URL} target="_blank" rel="noreferrer noopener">
               {t('support.link')}
             </a>

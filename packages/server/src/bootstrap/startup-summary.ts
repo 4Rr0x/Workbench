@@ -169,25 +169,17 @@ export function startupAgentLines(agents: readonly StartupAgent[]): string[] {
 export const SUPPORT_LABEL = 'Support';
 
 /**
- * La linea de apoyo, al final del arranque y en cada arranque: una linea en una
- * consola que casi nadie mira. La direccion es la misma que la de la web.
+ * Concise startup support line using the shared SUPPORT_URL.
  */
 export function supportStartupLine(): string {
-  return `  ${SUPPORT_LABEL}      If Anvilary Workbench is useful to you, consider supporting it: ${SUPPORT_URL}`;
+  return `  ${SUPPORT_LABEL}      ${SUPPORT_URL}`;
 }
 
 /**
- * La misma linea con color, para que resalte entre las demas (pedido del
- * usuario): el rotulo en fucsia, el texto en amarillo y la direccion en azul
- * subrayado, como un enlace. Solo cuando la consola dibuja colores: sin
- * terminal, o con `NO_COLOR`, va la lisa, y un log no gana secuencias de escape.
+ * Colored startup support line for interactive TTY consoles without NO_COLOR.
  */
 export function supportStartupLineColored(): string {
-  return (
-    `  \x1b[95m${SUPPORT_LABEL}\x1b[0m      ` +
-    `\x1b[33mIf Anvilary Workbench is useful to you, consider supporting it:\x1b[0m ` +
-    `\x1b[4;94m${SUPPORT_URL}\x1b[0m`
-  );
+  return `  \x1b[95m${SUPPORT_LABEL}\x1b[0m      \x1b[4;94m${SUPPORT_URL}\x1b[0m`;
 }
 
 /**

@@ -41,7 +41,6 @@ import { FolderPicker } from '../../features/files/FolderPicker.js';
 import { globalSearchVisible, searchHitAction } from '../../features/navigation/global-search-ui.js';
 import { ShortcutsDialog } from '../../features/settings/ShortcutsDialog.js';
 import { StatusLineDialog } from '../../features/conversation/StatusLineDialog.js';
-import { SupportNotice } from '../../features/settings/SupportNotice.js';
 import { Sidebar } from './Sidebar.js';
 import { SidePanel, changeCount, type PanelTab } from './SidePanel.js';
 import { TabBar } from './TabBar.js';
@@ -1823,9 +1822,6 @@ export function ClassicApp(): JSX.Element {
           </button>
         </div>
       )}
-
-      {/* La sugerencia de apoyar el proyecto, una vez por version (§6.28). */}
-      <SupportNotice />
     </>
   );
 

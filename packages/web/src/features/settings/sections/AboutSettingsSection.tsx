@@ -1,4 +1,5 @@
 import { t } from '../../../i18n/index.js';
+import { SUPPORT_URL } from '../support.js';
 import type { RuntimeInfo } from '../version-info.js';
 
 export interface AboutSettingsSectionProps {
@@ -53,6 +54,14 @@ export function AboutSettingsSection({
             rel="noreferrer noopener"
           >
             {t('settings.about.github')} ↗
+          </a>
+          <a
+            className="link-button"
+            href={SUPPORT_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            {t('settings.about.support')} ↗
           </a>
         </div>
       </div>
