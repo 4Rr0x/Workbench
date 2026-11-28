@@ -238,7 +238,7 @@ test('real systemd: a release built from this repository activates, is verified 
 
     const started = Date.now();
     let out = '';
-    try { const r = await exec(path.join(SCRIPT_DIR, 'maw'), ['start'], { env }); out = r.stdout + r.stderr; }
+    try { const r = await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['start'], { env }); out = r.stdout + r.stderr; }
     catch (e) { const x = e as { stdout: string; stderr: string }; assert.fail('activation failed: ' + x.stdout + x.stderr); }
     assert.match(out, new RegExp(`healthy on release ${id}`));
     const supervisor = await exec(process.execPath, [path.join(SCRIPT_DIR, 'control.mjs'), 'ptyd-empty'], { env });
@@ -260,7 +260,7 @@ test('real systemd: a release built from this repository activates, is verified 
     assert.equal((await fetch(missingUrl)).status, 404, 'missing assets never become healthy HTML');
     assert.equal((await fetch(new URL('/', url))).status, 401, 'UI remains authenticated');
     const startedPid = Number((await systemctl(['show', unit, '--property=MainPID', '--value'])).stdout.trim());
-    await exec(path.join(SCRIPT_DIR, 'maw'), ['start'], { env });
+    await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['start'], { env });
     assert.equal(Number((await systemctl(['show', unit, '--property=MainPID', '--value'])).stdout.trim()), startedPid,
       'verified repeated start does not restart the process');
     const pid = Number((await systemctl(['show', unit, '--property=MainPID', '--value'])).stdout.trim());
@@ -342,7 +342,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
     await symlink(H, path.join(state, 'current'));
 
     // 1. External terminal start with normal D-Bus
-    const extStart = await exec(path.join(SCRIPT_DIR, 'maw'), ['start'], { env: baseEnv });
+    const extStart = await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['start'], { env: baseEnv });
     assert.match(extStart.stdout + extStart.stderr, /healthy on release 20261029000001-aaaaaaa/);
     assert.equal(await ptr('healthy'), path.basename(H));
 
@@ -366,7 +366,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
     );
 
     // 2. In-app status with simulated private D-Bus
-    const statusRes = await exec(path.join(SCRIPT_DIR, 'maw'), ['status'], { env: inAppEnv });
+    const statusRes = await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['status'], { env: inAppEnv });
     assert.match(statusRes.stdout, /ActiveState=active/);
     assert.match(statusRes.stdout, /current: 20261029000001-aaaaaaa/);
     assert.match(statusRes.stdout, /healthy: 20261029000001-aaaaaaa/);
@@ -375,7 +375,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
     const C = await makeRelease(releases, '20261029000002-ccccccc', HEALTHY_SERVER);
     await symlink(C, path.join(state, 'staged'));
 
-    const restartRes = await exec(path.join(SCRIPT_DIR, 'maw'), ['restart'], { env: inAppEnv });
+    const restartRes = await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['restart'], { env: inAppEnv });
     assert.match(restartRes.stderr, /Restarting Workbench from inside Workbench\. Delegating restart outside service control group/);
     assert.match(restartRes.stdout, /Safe restart scheduled/);
 
@@ -397,7 +397,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
     try {
       await new Promise(r => setTimeout(r, 200));
       await assert.rejects(
-        exec(path.join(SCRIPT_DIR, 'maw'), ['restart'], { env: inAppEnv }),
+        exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['restart'], { env: inAppEnv }),
         (err: { stderr: string }) => /Duplicate restart avoided/.test(err.stderr)
       );
     } finally {
@@ -416,7 +416,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
       if (!active) break;
       await new Promise(r => setTimeout(r, 200));
     }
-    const rollbackRes = await exec(path.join(SCRIPT_DIR, 'maw'), ['rollback'], { env: inAppEnv });
+    const rollbackRes = await exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['rollback'], { env: inAppEnv });
     assert.match(rollbackRes.stderr, /Restarting Workbench from inside Workbench/);
     assert.match(rollbackRes.stdout, /Safe restart scheduled/);
     const rollbackDeadline = Date.now() + 30_000;
@@ -436,7 +436,7 @@ test('real systemd: in-app lifecycle commands and restart delegation succeed und
       WORKBENCH_SYSTEMD_BUS_ADDRESS: 'unix:path=/nonexistent/bus',
     };
     await assert.rejects(
-      exec(path.join(SCRIPT_DIR, 'maw'), ['restart'], { env: brokenEnv }),
+      exec(path.join(SCRIPT_DIR, 'anvi-bench'), ['restart'], { env: brokenEnv }),
       (err: { stderr: string }) => /Failed to schedule safe restart/.test(err.stderr)
     );
   } finally {

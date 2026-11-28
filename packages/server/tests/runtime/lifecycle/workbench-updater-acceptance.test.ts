@@ -24,7 +24,7 @@ import { SCRIPTS_WORKBENCH_DIR } from '../../helpers/paths.js';
 const exec = promisify(execFile);
 
 const SCRIPT_DIR = SCRIPTS_WORKBENCH_DIR;
-const WORKBENCH_BIN = path.join(SCRIPT_DIR, 'maw');
+const WORKBENCH_BIN = path.join(SCRIPT_DIR, 'anvi-bench');
 const WORKBENCH_UPDATE_BIN = path.join(SCRIPT_DIR, 'update.sh');
 const WORKBENCH_RESTART_HELPER_BIN = path.join(SCRIPT_DIR, 'restart-helper.sh');
 
@@ -936,7 +936,7 @@ test('29. duplicate restart is rejected while a helper holds the restart lock', 
 }));
 
 test('30. U-13a: scripts and unit template contain no user-specific paths', async () => {
-  for (const name of ['maw', 'lib.sh', 'update.sh', 'restart-helper.sh', 'install.sh', 'control.mjs', 'workbench.service']) {
+  for (const name of ['anvi-bench', 'workbench', 'lib.sh', 'update.sh', 'restart-helper.sh', 'install.sh', 'control.mjs', 'workbench.service']) {
     const text = await readFile(path.join(SCRIPT_DIR, name), 'utf8');
     assert.ok(!/\/home\/[a-z]/.test(text) && !/nvm\/versions/.test(text), name);
   }
@@ -999,11 +999,12 @@ test('31b. installed library renders and runs after the installer source is remo
   assert.ok(rendered.stdout.includes(`ExecStart=${process.execPath} ${f.stateDir}/current/packages/server/dist/index.mjs --prod`));
   assert.ok(rendered.stdout.includes('Environment=WORKBENCH_PERSISTENT_PTY=1'));
   assert.ok(rendered.stdout.includes('RuntimeDirectory=maw-installed-fixture'));
-  const installedMaw = path.join(env.WORKBENCH_BIN_DIR, 'maw');
-  assert.match((await exec(installedMaw, ['help'], { env, cwd: f.root })).stdout, /Usage: maw/);
-  assert.match((await exec(installedMaw, ['update', '--help'], { env, cwd: f.root })).stdout, /Usage: maw update/);
+  const installedCli = path.join(env.WORKBENCH_BIN_DIR, 'anvi-bench');
+  const installedAlias = path.join(env.WORKBENCH_BIN_DIR, 'workbench');
+  assert.match((await exec(installedCli, ['help'], { env, cwd: f.root })).stdout, /Usage: anvi-bench/);
+  assert.match((await exec(installedAlias, ['update', '--help'], { env, cwd: f.root })).stdout, /Usage: workbench update/);
   await pushUpstream(f, 'installed-update');
-  await exec(installedMaw, ['update', '--no-restart'], { env, cwd: f.root });
+  await exec(installedCli, ['update', '--no-restart'], { env, cwd: f.root });
   assert.ok(await pointer(f, 'staged'), 'installed updater builds from the configured fixture Git source');
   const activated = await exec(path.join(env.WORKBENCH_LIB_DIR, 'restart-helper.sh'), ['--unit', env.WORKBENCH_UNIT], { env, cwd: f.root });
   assert.match(activated.stdout, /healthy on release/);
@@ -1017,7 +1018,7 @@ test('31b. installed library renders and runs after the installer source is remo
     const url = `http://127.0.0.1:${addr.port}/?token=installed-fixture`;
     await writeFile(path.join(f.runtimeDir, 'workbench-ready.json'), JSON.stringify({ pid: process.pid, url, releaseId: f.initialId }), { mode: 0o600 });
     await writeFile(path.join(f.root, 'mainpid'), `${process.pid}\n`);
-    assert.equal((await exec(installedMaw, ['url'], { env: { ...env, WORKBENCH_CONTROL_SCRIPT: '' }, cwd: f.root })).stdout.trim(), new URL(url).origin + '/');
+    assert.equal((await exec(installedCli, ['url'], { env: { ...env, WORKBENCH_CONTROL_SCRIPT: '' }, cwd: f.root })).stdout.trim(), new URL(url).origin + '/');
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 }));
 

@@ -68,7 +68,7 @@ const anvilBin = path.join(appDir, 'node_modules', '.bin', isWindows ? 'anvi-ben
 check('the package installs its server', existsSync(serverFile));
 check('the package installs its PTY supervisor', existsSync(ptydFile) && existsSync(ptydStateFile));
 check('the anvi-bench bin shim exists', existsSync(anvilBin));
-for (const name of ['anvil-bench', 'maw', 'workbench']) {
+for (const name of ['workbench']) {
   check(`the ${name} shim exists`, existsSync(path.join(appDir, 'node_modules', '.bin', isWindows ? `${name}.cmd` : name)));
 }
 
