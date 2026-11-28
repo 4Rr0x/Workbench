@@ -64,17 +64,37 @@ case "$mode" in
     done
     ;;
   --desktop)
-    [ -n "$node_bin" ] && [ -x "$node_bin" ] || { printf '%s\n' 'Node is required to build the desktop package.' >&2; exit 1; }
-    test -f "$repo_dir/packages/desktop/package.json" || { printf '%s\n' 'Desktop source is missing.' >&2; exit 1; }
-    ;;
-  --service)
-    test -f "$repo_dir/packages/server/src/workbench-host.ts" || {
-      printf '%s\n' 'Deploy the verified feature to the original repository before installing its service.' >&2
+    [ "$(uname -s)" = Linux ] || {
+      wb_ui_msg_err ERROR 'Native desktop package installation requires Ubuntu/Debian Linux (unsupported platform).'
       exit 1
     }
-    [ -n "$node_bin" ] && [ -x "$node_bin" ] || { printf '%s\n' 'node not found; set WORKBENCH_NODE_BIN.' >&2; exit 1; }
+    command -v dpkg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 || {
+      wb_ui_msg_err ERROR 'Native desktop package installation requires dpkg and apt-get.'
+      exit 1
+    }
+    [ -n "$node_bin" ] && [ -x "$node_bin" ] || { wb_ui_msg_err ERROR 'Node is required to build the desktop package.'; exit 1; }
+    test -f "$repo_dir/packages/desktop/package.json" || { wb_ui_msg_err ERROR 'Desktop source is missing.'; exit 1; }
+    wb_ui_heading "Workbench | Installation"
+    wb_ui_msg INFO "Preparing native Electron desktop package installation..."
     ;;
-  *) printf '%s\n' 'Usage: install.sh [--commands-only|--service|--desktop|--desktop-assets|--integrate-desktop|--migrate COMMAND]' >&2; exit 2 ;;
+  --service)
+    [ "$(uname -s)" = Linux ] || {
+      wb_ui_msg_err ERROR 'Systemd user service installation requires Linux (unsupported platform).'
+      exit 1
+    }
+    command -v systemctl >/dev/null 2>&1 || {
+      wb_ui_msg_err ERROR 'Systemd user service installation requires systemctl.'
+      exit 1
+    }
+    test -f "$repo_dir/packages/server/src/workbench-host.ts" || {
+      wb_ui_msg_err ERROR 'Deploy the verified feature to the original repository before installing its service.'
+      exit 1
+    }
+    [ -n "$node_bin" ] && [ -x "$node_bin" ] || { wb_ui_msg_err ERROR 'node not found; set WORKBENCH_NODE_BIN.'; exit 1; }
+    wb_ui_heading "Workbench | Installation"
+    wb_ui_msg INFO "Installing Workbench commands, initial release, and systemd user units..."
+    ;;
+  *) wb_ui_msg_err ERROR 'Usage: install.sh [--commands-only|--service|--desktop|--desktop-assets|--integrate-desktop|--migrate COMMAND]'; exit 2 ;;
 esac
 
 install -d -m 700 "$lib_dir" "$state_dir" "$state_dir/releases"
@@ -118,7 +138,7 @@ mv -f "$lib_dir/activation-helper-api.tmp" "$lib_dir/activation-helper-api"
 if [ "$mode" = --service ]; then
   install -d "$unit_dir"
   test ! -e "$unit_dir/$unit_name" || {
-    printf '%s\n' "$unit_name already exists; inspect and back it up before replacement." >&2; exit 1;
+    wb_ui_msg_err ERROR "$unit_name already exists; inspect and back it up before replacement."; exit 1;
   }
   # A legacy `current` (from the old installer) points at a mutable checkout. No service unit exists yet
   # (checked above), so nothing boots it: preserve the link as `legacy-current` and build a real release.
@@ -127,15 +147,15 @@ if [ "$mode" = --service ]; then
     case "$current_target" in
       "$(cd "$state_dir/releases" && pwd -P)"/*) ;;
       *)
-        printf '%s\n' "Preserving legacy current ($current_target) as $state_dir/legacy-current." >&2
+        wb_ui_msg_err WARNING "Preserving legacy current ($current_target) as $state_dir/legacy-current."
         [ ! -e "$state_dir/legacy-current" ] && [ ! -L "$state_dir/legacy-current" ] || {
-          printf '%s\n' "$state_dir/legacy-current already exists; inspect it before reinstalling." >&2; exit 1; }
+          wb_ui_msg_err ERROR "$state_dir/legacy-current already exists; inspect it before reinstalling."; exit 1; }
         mv "$state_dir/current" "$state_dir/legacy-current"
         ;;
     esac
   fi
   if [ ! -L "$state_dir/current" ] && [ ! -e "$state_dir/current" ]; then
-    printf '%s\n' 'Building the initial isolated release (same pipeline as anvi-bench update)...'
+    wb_ui_msg INFO 'Building initial isolated release (same pipeline as anvi-bench update)...'
     _initial_headless="${WORKBENCH_HEADLESS:-}"
     if [ -z "$_initial_headless" ]; then
       if [ -z "${desktop_target_version:-}" ] || [ ! -x "/opt/workbench-electron/$desktop_target_version/electron" ]; then
@@ -166,14 +186,16 @@ if [ "$mode" = --service ]; then
   # shellcheck source=scripts/workbench/lib.sh
   . "$script_dir/lib.sh"
   wb_sctl daemon-reload
-  printf '%s\n' 'Service installed but not enabled or started. Start and verify it with: anvi-bench start'
+  wb_ui_msg SUCCESS 'Service installed but not enabled or started. Start and verify it with: anvi-bench start'
 fi
 
 if [ "$mode" = --desktop ]; then
   rm -f "$state_dir/headless"
+  wb_ui_msg INFO 'Building sandboxed Electron runtime package (.deb)...'
   "$node_bin" "$script_dir/build-desktop-deb.mjs"
   desktop_version="$desktop_target_version"
   desktop_arch=$(dpkg --print-architecture)
+  wb_ui_msg INFO "Installing workbench-electron package via sudo apt-get..."
   sudo apt-get install "$repo_dir/dist-desktop/workbench-electron-${desktop_version}_${desktop_arch}.deb"
   printf '%s' "$desktop_target_version" > "$lib_dir/desktop-runtime-version.tmp"
   mv -f "$lib_dir/desktop-runtime-version.tmp" "$lib_dir/desktop-runtime-version"
@@ -181,12 +203,12 @@ fi
 
 if [ "$mode" = --desktop ] || [ "$mode" = --desktop-assets ] || [ "$mode" = --integrate-desktop ]; then
   wb_refresh_desktop_assets "$repo_dir" "$bin_dir/anvi-bench"
-  printf '%s\n' 'Desktop installed. Start the existing service with anvi-bench start if needed, then launch: anvi-bench desktop'
+  wb_ui_msg SUCCESS 'Desktop installed. Start the existing service with anvi-bench start if needed, then launch: anvi-bench desktop'
 fi
 
 if [ "$mode" = --integrate-desktop ]; then
   rm -f "$state_dir/headless"
   # Enable login/cold-boot startup without restarting either live service.
   wb_sctl enable "$unit_name" "$ptyd_unit_name"
-  printf '%s\n' 'Workbench user services enabled for login. Existing services were not restarted.'
+  wb_ui_msg SUCCESS 'Workbench user services enabled for login. Existing services were not restarted.'
 fi

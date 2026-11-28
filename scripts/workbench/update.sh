@@ -41,18 +41,21 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-[ -n "$node_bin" ] || { printf '%s\n' 'Error: node is not on PATH (set WORKBENCH_NODE_BIN).' >&2; exit 1; }
+[ -n "$node_bin" ] || { wb_ui_msg_err ERROR 'node is not on PATH (set WORKBENCH_NODE_BIN).'; exit 1; }
 mkdir -p "$state_dir" "$releases_dir"
+if [ "$initial" != true ]; then
+  wb_ui_heading "Workbench | Release Update"
+fi
 
 fail() {  # fail STAGE MESSAGE
   wb_log update-failure stage "$1" error "$2"
-  printf '%s\n' "Error: $2" >&2
+  wb_ui_msg_err ERROR "$2"
   exit 1
 }
 
 # 1. Exclusive update lock (also excludes a concurrent activation, which takes the same lock).
 if ! wb_lock_update 0; then
-  printf '%s\n' 'Error: Another Workbench update or activation is already in progress.' >&2
+  wb_ui_msg_err ERROR 'Another Workbench update or activation is already in progress.'
   wb_log update-failure stage lock error 'Another update or activation is in progress'
   exit 1
 fi
@@ -110,25 +113,25 @@ if [ -z "$channel" ] && [ -f "$state_dir/channel" ]; then channel=$(head -n 1 "$
 [ -n "$channel" ] || channel="origin/main"
 target_ref="${target_ref_opt:-${WORKBENCH_UPDATE_REF:-$channel}}"
 approved=true
+wb_ui_msg INFO "Checking approved release channel ($target_ref)..."
 if [ "$target_ref" != "$channel" ]; then
   approved=false
   if [ "$allow_unapproved" != true ]; then
-    printf '%s\n' "Error: '$target_ref' is not the approved release channel ('$channel')." \
-      "Deploying another ref requires --allow-unapproved-ref (and confirmation in a terminal)." >&2
+    wb_ui_msg_err ERROR "'$target_ref' is not the approved release channel ('$channel'). Deploying another ref requires --allow-unapproved-ref."
     wb_log update-failure stage pre-check error "Unapproved ref refused: $target_ref"
     exit 1
   fi
-  printf '%s\n' "WARNING: staging '$target_ref', which is NOT the approved channel '$channel'."
+  wb_ui_msg_err WARNING "Staging '$target_ref', which is NOT the approved channel '$channel'."
   if [ -t 0 ]; then
     printf '%s' "Type the ref to confirm: "
     read -r confirm || confirm=""
-    [ "$confirm" = "$target_ref" ] || { printf '%s\n' 'Not confirmed; aborting.' >&2; exit 1; }
+    [ "$confirm" = "$target_ref" ] || { wb_ui_msg_err ERROR 'Not confirmed; aborting.'; exit 1; }
   fi
 fi
 
 case "$target_ref" in
   origin/*)
-    printf '%s\n' 'Fetching from origin...'
+    wb_ui_msg INFO 'Fetching upstream revisions from origin...'
     git -C "$source_dir" fetch origin || fail fetch 'Failed to fetch from upstream (origin).'
     ;;
 esac
@@ -148,15 +151,16 @@ if [ -z "$base_commit" ] && [ -n "$current_raw" ]; then
 fi
 
 if [ "$initial" = true ] && wb_valid_release "$current_raw"; then
-  printf '%s\n' "Workbench already has an initial release; use $cli_name update."
+  wb_ui_msg INFO "Workbench already has an initial release; use $cli_name update."
   exit 0
 fi
 if [ -n "$staged_dir" ] && [ "$(wb_release_commit "$staged_dir")" = "$target_commit" ]; then
-  printf '%s\n' "Release $(basename "$staged_dir") for $target_commit is already staged. Activate it with: $cli_name restart"
+  wb_ui_msg SUCCESS "Release $(basename "$staged_dir") for $target_commit is already staged."
+  wb_ui_msg WARNING "Activation pending: Activate it with: $cli_name restart"
   exit 0
 fi
 if [ "$initial" != true ] && [ "$base_commit" = "$target_commit" ] && [ -z "$staged_dir" ]; then
-  printf '%s\n' "Workbench is already up to date ($target_commit)."
+  wb_ui_msg SUCCESS "Workbench is already up to date ($target_commit)."
   exit 0
 fi
 if [ -n "$base_commit" ] && [ "$base_commit" != "$target_commit" ] &&
@@ -165,7 +169,7 @@ if [ -n "$base_commit" ] && [ "$base_commit" != "$target_commit" ] &&
 fi
 
 # 7. Runtime compatibility of the target release.
-printf '%s\n' 'Validating runtime compatibility...'
+wb_ui_msg INFO 'Validating Node.js runtime compatibility...'
 target_pkg=$(git -C "$source_dir" show "$target_commit:package.json" 2>/dev/null || true)
 if [ -n "$target_pkg" ] && ! "$node_bin" -e '
     const pkg = JSON.parse(process.argv[1]);
@@ -178,7 +182,7 @@ if [ -n "$target_pkg" ] && ! "$node_bin" -e '
 fi
 
 # 7b. Package manager and runtime execution preflight check before creating worktree
-printf '%s\n' 'Validating package manager compatibility...'
+wb_ui_msg INFO 'Validating package manager compatibility...'
 if ! corepack pnpm --version >/dev/null 2>&1; then
   fail pre-check "Corepack/pnpm execution failed using Node at '$node_bin'. Ensure Corepack and pnpm are compatible with the target release packageManager."
 fi
@@ -230,12 +234,12 @@ run_step() {
 
 handle_candidate_failure() {
   wb_log update-failure stage "$1" error "$2" release "$release_id"
-  printf '%s\n' "Update failed at stage: $1 ($2)" "Developer source checkout and running release remain untouched." >&2
+  wb_ui_msg_err ERROR "Update failed at stage: $1 ($2). Developer source checkout and running release remain untouched."
   exit 1   # EXIT trap removes the candidate
 }
 
 wb_log update-start from "$base_commit" to "$target_commit" ref "$target_ref" release "$release_id"
-printf '%s\n' "Staging release $release_id in an isolated candidate directory..."
+wb_ui_msg INFO "Staging release $release_id in an isolated candidate directory..."
 
 candidate_active=true
 if ! git -C "$source_dir" worktree add --detach "$candidate_dir" "$target_commit"; then
@@ -244,11 +248,11 @@ if ! git -C "$source_dir" worktree add --detach "$candidate_dir" "$target_commit
 fi
 printf '{"pid":%s,"source":"%s"}\n' "$$" "$source_dir" > "$candidate_dir/.workbench-candidate"
 
-printf '%s\n' 'Installing dependencies with frozen lockfile...'
+wb_ui_msg INFO 'Installing dependencies with frozen lockfile...'
 run_step corepack pnpm install --frozen-lockfile || handle_candidate_failure dependencies 'pnpm install failed'
-printf '%s\n' 'Running TypeScript typecheck...'
+wb_ui_msg INFO 'Running TypeScript typecheck...'
 run_step corepack pnpm typecheck || handle_candidate_failure typecheck 'typecheck failed'
-printf '%s\n' 'Building production bundles...'
+wb_ui_msg INFO 'Building production bundles...'
 if [ -z "${WORKBENCH_HEADLESS:-}" ] && [ -f "$state_dir/headless" ]; then
   export WORKBENCH_HEADLESS=1
 fi
@@ -256,6 +260,7 @@ if [ -z "${WORKBENCH_LIB_DIR:-}" ] && [ -f "$self_dir/activation-helper-api" ]; 
   export WORKBENCH_LIB_DIR="$self_dir"
 fi
 run_step corepack pnpm build || handle_candidate_failure build 'build failed'
+wb_ui_msg INFO 'Validating release artifacts and supervisor compatibility...'
 # Verify server bundle artifacts exist
 if [ ! -f "$candidate_dir/packages/server/dist/index.mjs" ] ||
    [ ! -f "$candidate_dir/packages/server/dist/ptyd.mjs" ] ||
@@ -273,7 +278,7 @@ fi
 if [ ! -d "$candidate_dir/packages/server/node_modules/node-pty" ]; then
   handle_candidate_failure validate 'node-pty dependency is missing'
 fi
-printf '%s\n' 'Running profile test suite...'
+wb_ui_msg INFO 'Running profile test suite...'
 run_step corepack pnpm --filter @anvilary/workbench-server exec tsx --test tests/unit/agents/profiles.test.ts ||
   handle_candidate_failure test 'profiles test failed'
 
@@ -300,14 +305,14 @@ if [ "$initial" = true ]; then
   # first `anvi-bench start`/`anvi-bench restart` verifies it.
   wb_set_pointer current "$candidate_dir"
   wb_log initial-release release "$release_id" commit "$target_commit"
-  printf '%s\n' "Initial release $release_id installed. Start it with: $cli_name start"
+  wb_ui_msg SUCCESS "Initial release $release_id installed. Start it with: $cli_name start"
   exit 0
 fi
 
 replaced=$(wb_pointer staged)
 wb_set_pointer staged "$candidate_dir"
 wb_log stage-success release "$release_id" commit "$target_commit" replaced "${replaced:+$(basename "$replaced")}"
-printf '%s\n' "Workbench update staged successfully ($release_id)."
+wb_ui_msg SUCCESS "Release staged successfully: Workbench update staged successfully ($release_id)."
 
 # 10. Activation.
 should_restart=false
@@ -324,8 +329,8 @@ case "$restart_mode" in
 esac
 
 if [ "$should_restart" = false ]; then
-  printf '%s\n' 'Update staged. The service keeps booting the current release, even after a crash or reboot.' \
-    "Activate the staged release with: $cli_name restart"
+  wb_ui_msg WARNING "Activation pending: Update staged. The service keeps booting the current release, even after a crash or reboot."
+  wb_ui_msg INFO "Activate the staged release with: $cli_name restart"
   exit 0
 fi
 

@@ -42,7 +42,7 @@ function isPersistentBackend() {
   return env.includes('WORKBENCH_PERSISTENT_PTY=1') && !env.includes('WORKBENCH_DISABLE_PTYD=1');
 }
 
-async function supervisorIsEmpty() {
+async function supervisorSnapshot() {
   const { socketPath, authPath } = supervisorConfig();
   const dirStat = lstatSync(path.dirname(authPath));
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || dirStat.uid !== process.getuid?.() || (dirStat.mode & 0o077)) {
@@ -55,7 +55,7 @@ async function supervisorIsEmpty() {
   const token = readFileSync(authPath, 'utf8').trim();
   if (!/^[\da-f]{64}$/i.test(token)) throw new Error('PTY supervisor auth token is invalid');
   const reqId = randomUUID();
-  const snapshot = await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let pending = '';
     const timer = setTimeout(() => { socket.destroy(); reject(new Error('PTY supervisor handshake timed out')); }, 3000);
@@ -77,7 +77,23 @@ async function supervisorIsEmpty() {
     });
     socket.once('connect', () => socket.write(`${JSON.stringify({ op: 'hello', reqId, version: 1, authToken: token, subscribe: false })}\n`));
   });
+}
+
+async function supervisorIsEmpty() {
+  const snapshot = await supervisorSnapshot();
   return snapshot.sessions.filter((session) => session?.alive === true).length === 0;
+}
+
+async function trySupervisorSummary() {
+  try {
+    if (!isPersistentBackend()) return null;
+    const snapshot = await supervisorSnapshot();
+    const live = snapshot.sessions.filter((session) => session?.alive === true).length;
+    const capacity = Number.isSafeInteger(snapshot.maxSessions) && snapshot.maxSessions > 0 ? snapshot.maxSessions : null;
+    return { live, capacity };
+  } catch {
+    return null;
+  }
 }
 
 function checkDataCompatibility(target) {
@@ -181,8 +197,11 @@ try {
   const release = typeof state.releaseId === 'string' ? `; release ${state.releaseId}` : '';
   const modeLabel = noAuth ? '; token-free local mode (WORKBENCH_UNSAFE_LOCAL_NO_AUTH=1)' : '';
   if (process.argv[2] === 'status') {
+    const supervisor = await trySupervisorSummary();
     console.log(`Healthy; PID ${pid}; loopback port ${url.port}${release}${modeLabel}`);
     console.log(`URL: ${url.origin}/`);
+    console.log(`Auth: ${noAuth ? 'token-free local mode (WORKBENCH_UNSAFE_LOCAL_NO_AUTH=1)' : 'authenticated (per-start token)'}`);
+    console.log(`Terminals: ${supervisor ? `${supervisor.live} live (capacity: ${supervisor.capacity ?? 'unavailable'})` : 'unavailable'}`);
   }
   else if (process.argv[2] === 'url') console.log(url.origin + '/');
   else if (process.argv[2] === 'open') {

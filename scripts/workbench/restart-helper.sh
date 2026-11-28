@@ -203,7 +203,7 @@ if [ "$managed" = true ] && [ "$(ptyd_unit_state)" = active ]; then
 fi
 
 wb_log activation-start target "$target_name" mode "$mode" from "$(basename "$current_raw")" healthy "$(basename "${healthy:-none}")"
-printf '%s\n' "Activating $target_name on $unit..."
+wb_ui_msg INFO "Activation in progress: Activating $target_name on $unit..."
 
 # Activation guard: protect active coding agents from being killed by backend restart
 guard_script="${WORKBENCH_ACTIVATE_GUARD:-$self_dir/activate-guard.sh}"
@@ -277,7 +277,7 @@ if start_and_verify "$target"; then
     wb_cleanup_obsolete_launchers "$self_dir" "${WORKBENCH_BIN_DIR:-$HOME/.local/bin}" || true
   fi
   wb_log activation-success release "$target_name" managed "$managed"
-  printf '%s\n' "Workbench service $unit is healthy on release $target_name."
+  wb_ui_msg SUCCESS "Activation verified: Workbench service $unit is healthy on release $target_name."
   "$node_bin" "$control_script" status || true
   # Garbage-collect unreferenced releases (never the pointed-to ones, never non-release paths).
   keep="${WORKBENCH_KEEP_RELEASES:-1}"
@@ -340,22 +340,21 @@ if [ -n "$healthy" ] && [ "$healthy" != "$target" ]; then
   if wb_set_pointer current "$healthy" && start_and_verify "$healthy"; then
     wb_refresh_desktop_assets_if_enabled "$healthy" || true
     wb_log rollback-success release "$healthy_name" failed "$target_name"
-    printf '%s\n' "UPDATE FAILED, SERVICE RECOVERED: $healthy_name is active and verified healthy." \
-      "The failed release $target_name was not kept staged." >&2
+    wb_ui_msg_err WARNING "Activation failed and previous release recovered: UPDATE FAILED, SERVICE RECOVERED: $healthy_name is active and verified healthy. Failed release $target_name was not kept staged."
     exit 2
   fi
   wb_log rollback-failure release "$healthy_name" failed "$target_name" reason "$fail_reason"
-  printf '%s\n' "CRITICAL: rollback to $healthy_name also failed ($fail_reason). Workbench is DOWN." \
-    "Inspect: $cli_name logs; systemctl --user status $unit" >&2
+  wb_ui_msg_err ERROR "CRITICAL: rollback to $healthy_name also failed ($fail_reason). Workbench is DOWN."
+  wb_ui_msg_err INFO "Inspect: $cli_name logs; systemctl --user status $unit"
   exit 3
 fi
 
 if [ "$target" = "$healthy" ]; then
   wb_log activation-critical reason 'verified healthy release failed to start' release "$target_name"
-  printf '%s\n' "CRITICAL: the verified healthy release $target_name failed to start ($failed_reason). Workbench is DOWN." >&2
+  wb_ui_msg_err ERROR "CRITICAL: the verified healthy release $target_name failed to start ($failed_reason). Workbench is DOWN."
 else
   wb_log activation-critical reason 'no verified healthy release to roll back to' release "$target_name"
-  printf '%s\n' "CRITICAL: no verified healthy release is available for rollback. Workbench is DOWN." >&2
+  wb_ui_msg_err ERROR "CRITICAL: no verified healthy release is available for rollback. Workbench is DOWN."
 fi
 printf '%s\n' "Inspect: $cli_name logs; systemctl --user status $unit" >&2
 [ -n "$previous" ] && printf '%s\n' "An older verified release exists ($(basename "$previous")): $cli_name rollback" >&2

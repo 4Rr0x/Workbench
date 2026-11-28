@@ -456,3 +456,198 @@ wb_cleanup_obsolete_launchers() {
     done
   done
 }
+
+# Canonical Anvilary CLI visual identity and shared formatting helpers.
+# Approved brand dark orange comes from packages/web/src/styles.css (--ember #d97442).
+WB_CLI_PREFIX='[Anvilary]'
+WB_SUPPORT_URL='https://github.com/sponsors/alteixeira20'
+
+# Detect terminal color capability for a target file descriptor (default stdout=1) in the
+# current shell without subshell fd redirection, storing truecolor | 256 | basic | none in WB_UI_MODE.
+wb_ui_detect_mode() {
+  _ui_fd="${1:-1}"
+  WB_UI_MODE=none
+  [ -z "${NO_COLOR+x}" ] || return 0
+  [ -z "${CI:-}" ] || return 0
+  [ "${TERM:-dumb}" != "dumb" ] || return 0
+  case "$_ui_fd" in
+    2) [ -t 2 ] || return 0 ;;
+    *) [ -t 1 ] || return 0 ;;
+  esac
+  case "${COLORTERM:-}" in
+    *truecolor*|*24bit*) WB_UI_MODE=truecolor ;;
+    *)
+      case "${TERM:-}" in
+        *256color*) WB_UI_MODE=256 ;;
+        *) WB_UI_MODE=basic ;;
+      esac
+      ;;
+  esac
+}
+
+wb_ui_sgr() {
+  _mode="$1"
+  _role="$2"
+  _esc=$(printf '\033')
+  case "$_mode:$_role" in
+    none:*) printf '' ;;
+    truecolor:brand) printf '%s[38;2;217;116;66m' "$_esc" ;;
+    256:brand) printf '%s[38;5;166m' "$_esc" ;;
+    basic:brand) printf '%s[33m' "$_esc" ;;
+    truecolor:brand_bold) printf '%s[1;38;2;217;116;66m' "$_esc" ;;
+    256:brand_bold) printf '%s[1;38;5;166m' "$_esc" ;;
+    basic:brand_bold) printf '%s[1;33m' "$_esc" ;;
+    truecolor:success) printf '%s[38;2;61;158;107m' "$_esc" ;;
+    *:success) printf '%s[32m' "$_esc" ;;
+    truecolor:warning) printf '%s[38;2;236;138;74m' "$_esc" ;;
+    *:warning) printf '%s[33m' "$_esc" ;;
+    *:error) printf '%s[31m' "$_esc" ;;
+    *:info) printf '%s[36m' "$_esc" ;;
+    *:muted) printf '%s[2m' "$_esc" ;;
+    *:bold) printf '%s[1m' "$_esc" ;;
+    *:reset) printf '%s[0m' "$_esc" ;;
+    *) printf '' ;;
+  esac
+}
+
+wb_ui_heading() {
+  _title="$1"
+  _fd="${2:-1}"
+  wb_ui_detect_mode "$_fd"
+  _b=$(wb_ui_sgr "$WB_UI_MODE" brand_bold)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+  printf '%s%s%s %s%s%s\n' "$_b" "$WB_CLI_PREFIX" "$_r" "$_b" "$_title" "$_r"
+}
+
+wb_ui_emit() {
+  _fd="$1"
+  _level="$2"
+  _text="$3"
+  wb_ui_detect_mode "$_fd"
+  _b=$(wb_ui_sgr "$WB_UI_MODE" brand_bold)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+  case "$_level" in
+    SUCCESS) _c=$(wb_ui_sgr "$WB_UI_MODE" success) ;;
+    WARNING) _c=$(wb_ui_sgr "$WB_UI_MODE" warning) ;;
+    ERROR) _c=$(wb_ui_sgr "$WB_UI_MODE" error) ;;
+    *) _c=$(wb_ui_sgr "$WB_UI_MODE" info); _level="INFO" ;;
+  esac
+  printf '%s%s%s %s%-8s%s %s\n' "$_b" "$WB_CLI_PREFIX" "$_r" "$_c" "$_level" "$_r" "$_text"
+}
+
+wb_ui_msg() { wb_ui_emit 1 "$1" "$2"; }
+wb_ui_msg_err() { wb_ui_emit 2 "$1" "$2" >&2; }
+
+wb_ui_section() {
+  _fd="${2:-1}"
+  wb_ui_detect_mode "$_fd"
+  _b=$(wb_ui_sgr "$WB_UI_MODE" brand_bold)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+  printf '\n%s%s%s\n' "$_b" "$1" "$_r"
+}
+
+wb_ui_row() {
+  _cmd="$1"
+  _desc="$2"
+  _fd="${3:-1}"
+  wb_ui_detect_mode "$_fd"
+  _k=$(wb_ui_sgr "$WB_UI_MODE" brand)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+  printf '  %s%-40s%s %s\n' "$_k" "$_cmd" "$_r" "$_desc"
+}
+
+wb_ui_kv() {
+  _label="$1"
+  _value="$2"
+  _tone="${3:-default}"
+  _fd="${4:-1}"
+  wb_ui_detect_mode "$_fd"
+  _m=$(wb_ui_sgr "$WB_UI_MODE" muted)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+  case "$_tone" in
+    success|warning|error|info|brand) _v=$(wb_ui_sgr "$WB_UI_MODE" "$_tone") ;;
+    *) _v="" ;;
+  esac
+  printf '  %s%-16s%s %s%s%s\n' "$_m" "$_label" "$_r" "$_v" "$_value" "$_r"
+}
+
+wb_ui_print_help() {
+  _help_mode="${1:-cli}"
+  _cli="${2:-anvi-bench}"
+  wb_ui_detect_mode 1
+  _m=$(wb_ui_sgr "$WB_UI_MODE" muted)
+  _c=$(wb_ui_sgr "$WB_UI_MODE" info)
+  _r=$(wb_ui_sgr "$WB_UI_MODE" reset)
+
+  if [ "$_help_mode" = cli ]; then
+    printf '%s\n\n' "Usage: $_cli {desktop|start [--force]|stop|restart [--force]|rollback|status|logs [--follow]|url|open [browser]|update [--no-restart|--restart] [--ref <ref> --allow-unapproved-ref]|migrate|help}"
+  fi
+  wb_ui_heading "Workbench | Command Reference"
+
+  wb_ui_section "INSTALLATION"
+  if [ "$_help_mode" = makefile ]; then
+    wb_ui_row "make install" "Install CLI, initial release, and systemd user units"
+    wb_ui_row "make install-desktop" "Build and install Electron runtime .deb (uses sudo)"
+  else
+    wb_ui_row "scripts/workbench/install.sh --service" "Install CLI, initial release, and systemd user units"
+    wb_ui_row "scripts/workbench/install.sh --desktop" "Build and install Electron runtime .deb (uses sudo)"
+    wb_ui_row "$_cli migrate <command>" "Plan, apply, verify, or roll back legacy migration"
+  fi
+
+  wb_ui_section "OPERATIONS"
+  if [ "$_help_mode" = makefile ]; then
+    wb_ui_row "make start" "Start Workbench service or verify readiness"
+    wb_ui_row "make stop" "Stop Workbench backend service safely"
+    wb_ui_row "make restart" "Activate staged release with rollback protection"
+    wb_ui_row "make update" "Stage approved channel without restarting (anvi-bench update --no-restart)"
+    wb_ui_row "make upgrade" "Stage and activate safely (anvi-bench update --restart)"
+    wb_ui_row "make rollback" "Activate previous verified healthy release"
+    wb_ui_row "make status" "Show service health, release pointers, and terminals"
+    wb_ui_row "make logs" "Show recent backend systemd journal output"
+    wb_ui_row "make logs-follow" "Follow backend systemd journal output"
+  else
+    wb_ui_row "$_cli start [--force]" "Start service or verify authenticated readiness"
+    wb_ui_row "$_cli stop" "Stop Workbench backend service safely"
+    wb_ui_row "$_cli restart [--force]" "Activate staged release with rollback protection"
+    wb_ui_row "$_cli update --no-restart" "Stage approved channel without restarting"
+    wb_ui_row "$_cli update --restart" "Stage and activate safely with rollback protection"
+    wb_ui_row "$_cli rollback" "Activate previous verified healthy release"
+    wb_ui_row "$_cli status" "Show service health, release pointers, and terminals"
+    wb_ui_row "$_cli logs [--follow]" "Show or follow backend systemd journal output"
+  fi
+
+  wb_ui_section "APPLICATION"
+  if [ "$_help_mode" = makefile ]; then
+    wb_ui_row "make desktop" "Launch native Electron desktop window"
+    wb_ui_row "make open" "Open authenticated Web UI in default browser"
+  else
+    wb_ui_row "$_cli desktop" "Launch native Electron desktop window"
+    wb_ui_row "$_cli open [browser]" "Open authenticated Web UI in browser"
+    wb_ui_row "$_cli url" "Print authenticated loopback URL to stdout"
+  fi
+
+  wb_ui_section "DEVELOPMENT"
+  if [ "$_help_mode" = makefile ]; then
+    wb_ui_row "make dev" "Start development server (corepack pnpm dev)"
+    wb_ui_row "make build" "Build production server, supervisor, and web bundles"
+    wb_ui_row "make typecheck" "Typecheck all workspace packages"
+    wb_ui_row "make check" "Run static, parser, i18n, and path-guard checks"
+    wb_ui_row "make test" "Run full workspace test suite (pnpm test)"
+    wb_ui_row "make test-unit" "Run unit tests across shared, desktop, server, web"
+    wb_ui_row "make test-integration" "Run desktop, server, and web integration suites"
+    wb_ui_row "make test-security" "Run server and desktop security test suites"
+    wb_ui_row "make test-e2e" "Run web Playwright and desktop Electron E2E suites"
+    wb_ui_row "make test-runtime" "Run server and desktop runtime lifecycle suites"
+    wb_ui_row "make verify" "Run Tier-1 checks: privacy, docs, typecheck, check, units, staging-shell"
+  else
+    wb_ui_row "make verify (in checkout)" "Run Tier-1 repo checks, typecheck, unit, staging tests"
+    wb_ui_row "$_cli help" "Show this command reference (works from any directory)"
+  fi
+
+  wb_ui_section "SUPPORT"
+  printf '  %s\n' "Support Workbench"
+  printf '  %s%s%s\n' "$_c" "$WB_SUPPORT_URL" "$_r"
+  if [ "$_help_mode" = makefile ]; then
+    printf '\n%s\n' "${_m}Installed CLI: anvi-bench (alias: workbench) works from any directory.${_r}"
+  fi
+}

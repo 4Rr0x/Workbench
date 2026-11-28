@@ -21,7 +21,7 @@ case "$cli_name" in
   *) cli_name="anvi-bench" ;;
 esac
 
-usage() { printf '%s\n' "Usage: $cli_name {desktop|start [--force]|stop|restart [--force]|rollback|status|logs [--follow]|url|open [browser]|update [--no-restart|--restart] [--ref <ref> --allow-unapproved-ref]|migrate|help}"; }
+usage() { wb_ui_print_help cli "$cli_name"; }
 
 # True when this command runs inside the Workbench service (its PTYs inherit the unit's cgroup), or descends
 # from the service's main process (e.g. a PTY moved into another scope). Exact cgroup path component.
@@ -45,14 +45,14 @@ is_inside_workbench() {
 }
 
 run_activation() {   # extra helper args...
-  printf '%s\n' 'Warning: Active server-owned live PTYs will terminate. Original PTY will not survive.' >&2
-  printf '%s\n' 'Metadata and native history remain. Eligible verified native conversations use replacement PTYs during recovery.' >&2
+  wb_ui_msg_err WARNING 'Active server-owned live PTYs will terminate. Original PTY will not survive.'
+  wb_ui_msg_err INFO 'Metadata and native history remain. Eligible verified native conversations use replacement PTYs during recovery.'
   if is_inside_workbench; then
     if wb_restart_locked; then
-      printf '%s\n' 'A restart is already in progress or scheduled. Duplicate restart avoided.' >&2
+      wb_ui_msg_err ERROR 'A restart is already in progress or scheduled. Duplicate restart avoided.'
       exit 1
     fi
-    printf '%s\n' 'Restarting Workbench from inside Workbench. Delegating restart outside service control group...' >&2
+    wb_ui_msg_err INFO 'Restarting Workbench from inside Workbench. Delegating restart outside service control group...'
     # Fixed unit name: systemd itself rejects a second scheduled restart. --collect frees the name even
     # when the helper exits non-zero. The helper's environment is passed explicitly (systemd-run does not
     # inherit the caller's).
@@ -86,11 +86,11 @@ run_activation() {   # extra helper args...
         ${_extra_setenv:+"$_extra_setenv"} \
         ${_extra_bus_setenv:+"$_extra_bus_setenv"} \
         /bin/sh "$restart_helper" --unit "$unit" "$@"; then
-      printf '%s\n' "Safe restart scheduled (transient unit: ${WORKBENCH_HELPER_UNIT:-restart-helper})."
-      printf '%s\n' "Your terminal session will be interrupted shortly. The outcome is recorded in $log_file; check it with: $cli_name status"
+      wb_ui_msg INFO "Activation scheduled: Safe restart scheduled (transient unit: ${WORKBENCH_HELPER_UNIT:-restart-helper})."
+      wb_ui_msg INFO "Your terminal session will be interrupted shortly. Check verified outcome in $log_file or with: $cli_name status"
       exit 0
     fi
-    printf '%s\n' 'Error: Failed to schedule safe restart (another restart may already be scheduled).' >&2
+    wb_ui_msg_err ERROR 'Failed to schedule safe restart (another restart may already be scheduled).'
     exit 1
   fi
   exec env WORKBENCH_CLI_NAME="$cli_name" /bin/sh "$restart_helper" --unit "$unit" "$@"
@@ -105,9 +105,9 @@ case "$command_name" in
   desktop)
     [ "$#" -eq 1 ] || { usage >&2; exit 2; }
     desktop_version=$(cat "$script_dir/desktop-runtime-version" 2>/dev/null || true)
-    case "$desktop_version" in ''|*[!0-9.]*) printf '%s\n' 'Install desktop support with scripts/workbench/install.sh --desktop.' >&2; exit 1 ;; esac
+    case "$desktop_version" in ''|*[!0-9.]*) wb_ui_msg_err ERROR 'Install desktop support with scripts/workbench/install.sh --desktop (or make install-desktop).'; exit 1 ;; esac
     desktop_runtime="/opt/workbench-electron/$desktop_version/electron"
-    [ -x "$desktop_runtime" ] || { printf '%s\n' 'Workbench desktop runtime is not installed.' >&2; exit 1; }
+    [ -x "$desktop_runtime" ] || { wb_ui_msg_err ERROR 'Workbench desktop runtime is not installed.'; exit 1; }
     exec env ELECTRON_RUN_AS_NODE=1 "$desktop_runtime" "$script_dir/desktop-launch.mjs"
     ;;
   start)
@@ -125,9 +125,13 @@ case "$command_name" in
     ;;
   stop)
     [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-    printf '%s\n' 'Server-owned live PTYs will terminate. Metadata and native history remain.' >&2
-    wb_sctl stop "$unit"
-    exit $?
+    wb_ui_msg_err WARNING 'Server-owned live PTYs will terminate. Metadata and native history remain.'
+    if wb_sctl stop "$unit"; then
+      wb_ui_msg SUCCESS "Workbench service $unit stopped."
+      exit 0
+    fi
+    wb_ui_msg_err ERROR "Failed to stop Workbench service $unit."
+    exit 1
     ;;
   restart)
     shift
@@ -136,34 +140,90 @@ case "$command_name" in
   rollback)
     [ "$#" -eq 1 ] || { usage >&2; exit 2; }
     previous=$(wb_pointer previous)
-    [ -n "$previous" ] || { printf '%s\n' 'No verified previous release is available.' >&2; exit 1; }
-    printf '%s\n' 'Executable rollback does not guarantee historical-data compatibility; older releases cannot display split session history.' >&2
+    [ -n "$previous" ] || { wb_ui_msg_err ERROR 'No verified previous release is available.'; exit 1; }
+    wb_ui_heading "Workbench | Rollback"
+    wb_ui_msg_err WARNING 'Executable rollback does not guarantee historical-data compatibility; older releases cannot display split session history.'
     if ! "$node_bin" "$control_script" check-data "$previous"; then
-      printf '%s\n' 'Rollback refused to protect browser data. No release pointer was changed.' >&2
+      wb_ui_msg_err ERROR 'Rollback refused to protect browser data. No release pointer was changed.'
       exit 1
     fi
-    wb_lock_update 0 || { printf '%s\n' 'An update or activation is in progress.' >&2; exit 1; }
+    wb_lock_update 0 || { wb_ui_msg_err ERROR 'An update or activation is in progress.'; exit 1; }
     wb_set_pointer staged "$previous"
     exec 9>&-
     wb_log rollback-requested release "$(basename "$previous")"
-    printf '%s\n' "Activating previous verified release $(basename "$previous")..."
+    wb_ui_msg INFO "Activating previous verified release $(basename "$previous")..."
     run_activation
     ;;
   status)
-    wb_sctl show "$unit" --property=ActiveState,SubState,MainPID,ExecMainStatus || true
-    if wb_sctl cat "$ptyd_unit" >/dev/null 2>&1; then
-      printf 'supervisor (%s):\n' "$ptyd_unit"
-      wb_sctl show "$ptyd_unit" --property=ActiveState,SubState,MainPID,ExecMainStatus || true
+    wb_ui_heading "Workbench | System Status"
+    _backend_info=$(wb_sctl show "$unit" --property=ActiveState,SubState,MainPID,ExecMainStatus 2>/dev/null || true)
+    _backend_state=$(printf '%s\n' "$_backend_info" | sed -n 's/^ActiveState=//p' | head -n 1)
+    _backend_sub=$(printf '%s\n' "$_backend_info" | sed -n 's/^SubState=//p' | head -n 1)
+    _backend_pid=$(printf '%s\n' "$_backend_info" | sed -n 's/^MainPID=//p' | head -n 1)
+    if [ -n "$_backend_state" ]; then
+      _backend_desc="$_backend_state${_backend_sub:+ ($_backend_sub)}${_backend_pid:+, PID $_backend_pid}"
+      case "$_backend_state" in active) _backend_tone=success ;; failed) _backend_tone=error ;; *) _backend_tone=warning ;; esac
+    else
+      _backend_desc="unavailable ($unit)"
+      _backend_tone=warning
     fi
+    wb_ui_kv "Backend" "$_backend_desc" "$_backend_tone"
+
+    if wb_sctl cat "$ptyd_unit" >/dev/null 2>&1; then
+      _ptyd_info=$(wb_sctl show "$ptyd_unit" --property=ActiveState,SubState,MainPID,ExecMainStatus 2>/dev/null || true)
+      _ptyd_state=$(printf '%s\n' "$_ptyd_info" | sed -n 's/^ActiveState=//p' | head -n 1)
+      _ptyd_sub=$(printf '%s\n' "$_ptyd_info" | sed -n 's/^SubState=//p' | head -n 1)
+      _ptyd_pid=$(printf '%s\n' "$_ptyd_info" | sed -n 's/^MainPID=//p' | head -n 1)
+      if [ -n "$_ptyd_state" ]; then
+        _ptyd_desc="$_ptyd_state${_ptyd_sub:+ ($_ptyd_sub)}${_ptyd_pid:+, PID $_ptyd_pid}"
+        case "$_ptyd_state" in active) _ptyd_tone=success ;; failed) _ptyd_tone=error ;; *) _ptyd_tone=warning ;; esac
+      else
+        _ptyd_desc="unavailable ($ptyd_unit)"
+        _ptyd_tone=warning
+      fi
+    else
+      _ptyd_desc="unavailable ($ptyd_unit)"
+      _ptyd_tone=default
+    fi
+    wb_ui_kv "Supervisor" "$_ptyd_desc" "$_ptyd_tone"
+
     for p in current staged healthy previous; do
       t=$(wb_pointer_raw "$p")
-      printf '%-9s%s\n' "$p:" "${t:+$(basename "$t")}"
+      _label=$(printf '%s' "$p" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+      _val="${t:+$(basename "$t")}"
+      _tone=default
+      [ -n "$_val" ] || _val="none"
+      if [ "$p" = staged ] && [ "$_val" != none ]; then _tone=warning; fi
+      if [ "$p" = healthy ] && [ "$_val" != none ]; then _tone=success; fi
+      wb_ui_kv "$_label" "$_val" "$_tone"
     done
     if [ -n "$(wb_pointer_raw current)" ] && [ "$(wb_pointer_raw current)" != "$(wb_pointer_raw healthy)" ]; then
-      printf '%s\n' 'Note: current is not the verified healthy release (unverified activation or legacy layout).'
+      wb_ui_msg WARNING 'Note: current is not the verified healthy release (unverified activation or legacy layout).'
     fi
-    if [ -f "$log_file" ]; then printf 'last:    %s\n' "$(tail -n 1 "$log_file")"; fi
-    exec "$node_bin" "$control_script" status
+    if [ -f "$log_file" ]; then
+      wb_ui_kv "Last event" "$(tail -n 1 "$log_file")"
+    fi
+
+    set +e
+    _ctrl_out=$("$node_bin" "$control_script" status 2>&1)
+    _ctrl_rc=$?
+    set -e
+    if [ "$_ctrl_rc" -eq 0 ]; then
+      _safe_out=$(printf '%s\n' "$_ctrl_out" | sed -E 's/[?&]token=[^[:space:]]+//g')
+      _readiness_line=$(printf '%s\n' "$_safe_out" | head -n 1)
+      _url_line=$(printf '%s\n' "$_safe_out" | sed -n 's/^URL: //p' | head -n 1)
+      _auth_line=$(printf '%s\n' "$_safe_out" | sed -n 's/^Auth: //p' | head -n 1)
+      _terms_line=$(printf '%s\n' "$_safe_out" | sed -n 's/^Terminals: //p' | head -n 1)
+      wb_ui_kv "Auth" "${_auth_line:-unavailable}" info
+      wb_ui_kv "Terminals" "${_terms_line:-unavailable}"
+      [ -z "$_url_line" ] || wb_ui_kv "URL" "$_url_line" info
+      wb_ui_msg SUCCESS "${_readiness_line:-Healthy}"
+      exit 0
+    fi
+    wb_ui_kv "Auth" "unavailable"
+    wb_ui_kv "Terminals" "unavailable"
+    wb_ui_msg_err ERROR "${_ctrl_out:-Workbench is not ready. Use $cli_name logs to inspect startup.}"
+    exit "$_ctrl_rc"
     ;;
   logs)
     case "${2:-}" in
@@ -190,6 +250,7 @@ case "$command_name" in
     usage
     ;;
   *)
+    wb_ui_msg_err ERROR "Unknown command: $command_name"
     usage >&2
     exit 2
     ;;
