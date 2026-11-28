@@ -710,17 +710,26 @@ CLI.
 
 ## Поддержать проект
 
-Если Anvilary Workbench вам полезен, подумайте о поддержке проекта:
-[Buy Me a Coffee](https://buymeacoffee.com/cvelasquez). Приложение предлагает
-это один раз за версию, в полоске, которую можно закрыть, и до следующей версии
-больше не напоминает.
+Если Anvilary Workbench вам полезен, вы можете поддержать проект на
+[GitHub Sponsors](https://github.com/sponsors/alteixeira20). Ссылка также
+доступна в разделе Настройки -> О программе и в выводе при запуске.
 
 ---
 
 ## Лицензия
 
-Собственные изменения Anvilary распространяются по AGPL-3.0-or-later; исходный код Agent Workbench сохраняет лицензию MIT. См. [`LICENSE`](LICENSE) и [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM).
+Собственные изменения Anvilary распространяются по AGPL-3.0-or-later; исходный код Agent Workbench сохраняет лицензию MIT. См. [`LICENSE`](LICENSE), [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM), [`NOTICE`](NOTICE) и [`LICENSING.md`](LICENSING.md).
 
-Anvilary Workbench — независимый проект. Он работает с CLI Claude Code, Codex,
+Anvilary Workbench не является аффилированным проектом. Он работает с CLI Claude Code, Codex,
 OpenCode, Antigravity и Pi, но не связан ни с Anthropic, ни с OpenAI, ни с
 авторами OpenCode, ни с Google, ни с Earendil и не одобрен ими.
+
+---
+
+## Благодарности и авторство
+
+Anvilary Workbench основан на проекте **Agent Workbench** Кристиана Веласкеса (Christian Velasquez, `https://github.com/cvelasquez/agent-workbench`), изначально выпущенном под лицензией MIT.
+
+Дальнейшая разработка, интеграция с рабочим столом Linux, постоянный супервизор PTY, изолированные вкладки Chromium и многопанельные сценарии работы поддерживаются Александром Тейшейрой (Alexandre Teixeira) / Anvilary Tools по лицензии AGPL-3.0-or-later для добавлений и изменений, принадлежащих Anvilary.
+
+Пожалуйста, сохраняйте исходные уведомления об авторских правах и лицензии при распространении.

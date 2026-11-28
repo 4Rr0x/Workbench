@@ -736,18 +736,27 @@ README viennent de `pnpm demo:shots`, sur des données inventées.
 
 ## Soutenir le projet
 
-Si Anvilary Workbench vous est utile, pensez à le soutenir :
-[Buy Me a Coffee](https://buymeacoffee.com/cvelasquez). L'application le
-propose une fois par version, dans un bandeau que vous pouvez fermer, et plus
-jamais avant la suivante.
+Si Anvilary Workbench vous est utile, vous pouvez soutenir le projet sur
+[GitHub Sponsors](https://github.com/sponsors/alteixeira20). Le lien est
+également disponible dans Paramètres -> À propos et dans la sortie de démarrage.
 
 ---
 
 ## Licence
 
-AGPL-3.0-or-later pour les modifications d'Anvilary ; le code d'origine d'Agent Workbench reste sous licence MIT. Voir [`LICENSE`](LICENSE) et [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM).
+AGPL-3.0-or-later pour les modifications d'Anvilary ; le code d'origine d'Agent Workbench reste sous licence MIT. Voir [`LICENSE`](LICENSE), [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM), [`NOTICE`](NOTICE) et [`LICENSING.md`](LICENSING.md).
 
 Anvilary Workbench est un projet indépendant. Il fonctionne avec les CLI de
 Claude Code, Codex, OpenCode, Antigravity et Pi, mais il n'est affilié ni à
 Anthropic, ni à OpenAI, ni aux auteurs d'OpenCode, ni à Google, ni à Earendil,
 et n'est approuvé par aucun d'entre eux.
+
+---
+
+## Crédits
+
+Anvilary Workbench repose sur **Agent Workbench** de Christian Velasquez (`https://github.com/cvelasquez/agent-workbench`), publié initialement sous licence MIT.
+
+Les développements ultérieurs, l'intégration bureau Linux, la supervision PTY persistante, les onglets Chromium isolés et les workflows multi-panneaux sont maintenus par Alexandre Teixeira / Anvilary Tools sous licence AGPL-3.0-or-later pour les ajouts et modifications propres à Anvilary.
+
+Veuillez conserver les mentions de droit d'auteur et de licence d'origine dans les distributions.

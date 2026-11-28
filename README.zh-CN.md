@@ -394,12 +394,22 @@ android/     the Android app, in Kotlin: the SSH tunnel, the interface, the noti
 
 ## 支持本项目
 
-如果 Anvilary Workbench 对你有用，请考虑支持它：[Buy Me a Coffee](https://buymeacoffee.com/cvelasquez)。应用每个版本只提示一次，显示在一条可以关闭的提示条里，直到下一个版本才会再出现。
+如果 Anvilary Workbench 对你有用，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/alteixeira20) 支持本项目。你也可以在设置 -> 关于页面以及启动输出中找到该链接。
 
 ---
 
 ## 许可证
 
-Anvilary 自有修改采用 AGPL-3.0-or-later；原始 Agent Workbench 代码仍保留 MIT 许可。参见 [`LICENSE`](LICENSE) 和 [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM)。
+Anvilary 自有修改采用 AGPL-3.0-or-later；原始 Agent Workbench 代码仍保留 MIT 许可。参见 [`LICENSE`](LICENSE)、[`LICENSE.UPSTREAM`](LICENSE.UPSTREAM)、[`NOTICE`](NOTICE) 和 [`LICENSING.md`](LICENSING.md)。
 
 Anvilary Workbench 是一个独立项目。它可与 Claude Code、Codex、OpenCode、Antigravity 和 Pi CLI 配合使用，但与 Anthropic、OpenAI、OpenCode 的作者、Google 或 Earendil 均无关联，也未获得它们的认可。
+
+---
+
+## 致谢
+
+Anvilary Workbench 基于 Christian Velasquez 开发的 **Agent Workbench**（`https://github.com/cvelasquez/agent-workbench`），该项目最初以 MIT 许可证发布。
+
+后续开发、Linux 桌面集成、持久化 PTY 守护进程、隔离的 Chromium 标签页以及多窗格工作流由 Alexandre Teixeira / Anvilary Tools 维护，Anvilary 所属的新增与修改部分适用 AGPL-3.0-or-later 协议。
+
+分发时请保留原始版权和许可证声明。

@@ -733,18 +733,27 @@ README stammen aus `pnpm demo:shots`, mit erfundenen Daten.
 
 ## Das Projekt unterstützen
 
-Wenn Anvilary Workbench für Sie nützlich ist, überlegen Sie, das Projekt zu
-unterstützen: [Buy Me a Coffee](https://buymeacoffee.com/cvelasquez). Die App
-schlägt das einmal pro Version vor, in einer Leiste, die Sie schließen können,
-und dann erst wieder mit der nächsten Version.
+Wenn Anvilary Workbench für Sie nützlich ist, können Sie das Projekt über
+[GitHub Sponsors](https://github.com/sponsors/alteixeira20) unterstützen. Der
+Link befindet sich auch unter Einstellungen -> Über sowie in der Startausgabe.
 
 ---
 
 ## Lizenz
 
-AGPL-3.0-or-later für Anvilary-eigene Änderungen; der ursprüngliche Agent-Workbench-Code bleibt unter MIT lizenziert. Siehe [`LICENSE`](LICENSE) und [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM).
+AGPL-3.0-or-later für Anvilary-eigene Änderungen; der ursprüngliche Agent-Workbench-Code bleibt unter MIT lizenziert. Siehe [`LICENSE`](LICENSE), [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM), [`NOTICE`](NOTICE) und [`LICENSING.md`](LICENSING.md).
 
 Anvilary Workbench ist ein unabhängiges Projekt. Es funktioniert mit den CLIs von
 Claude Code, Codex, OpenCode, Antigravity und Pi, steht aber in keiner
 Verbindung zu Anthropic, OpenAI, den Autoren von OpenCode, Google oder Earendil
 und wird von ihnen auch nicht befürwortet.
+
+---
+
+## Danksagungen
+
+Anvilary Workbench baut auf **Agent Workbench** von Christian Velasquez (`https://github.com/cvelasquez/agent-workbench`) auf, das ursprünglich unter der MIT-Lizenz veröffentlicht wurde.
+
+Die Weiterentwicklung, Linux-Desktop-Integration, persistente PTY-Überwachung, isolierte Chromium-Tabs und Multi-Pane-Arbeitsabläufe werden von Alexandre Teixeira / Anvilary Tools unter AGPL-3.0-or-later für Anvilary-eigene Ergänzungen und Änderungen gepflegt.
+
+Bitte bewahren Sie die ursprünglichen Urheberrechts- und Lizenzhinweise in Distributionen auf.

@@ -1,6 +1,6 @@
 # Anvilary Workbench Desktop
 
-For installation against the existing service, use [the production Ubuntu guide](../../docs/operations/desktop-production.md). The production command is `anvi-bench desktop` (`anvi-bench` and `maw` are compatibility aliases); `pnpm desktop` below is development only.
+For installation against the existing service, use [the production Ubuntu guide](../../docs/operations/desktop-production.md). The production command is `anvi-bench desktop` (`workbench` is an alias); `pnpm desktop` below is development only.
 
 An Ubuntu desktop-first Anvilary Workbench shell using the existing local Node service and
 React frontend. The earlier Neko remote-browser runtime is retired. See [desktop validation](../../docs/development/desktop-validation.md)
@@ -47,8 +47,8 @@ replacement so pnpm's shared store was not modified:
 
 ```sh
 cd packages/desktop/node_modules/electron/dist
-sudo install -o root -g root -m 4755 chrome-sandbox chrome-sandbox.maw-install
-mv chrome-sandbox.maw-install chrome-sandbox
+sudo install -o root -g root -m 4755 chrome-sandbox chrome-sandbox.workbench-install
+mv chrome-sandbox.workbench-install chrome-sandbox
 ```
 
 The launcher never elevates privileges. A production package must provide a

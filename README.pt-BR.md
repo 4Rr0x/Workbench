@@ -686,18 +686,27 @@ comentários do código estão em espanhol. As capturas de tela deste README vê
 
 ## Apoie o projeto
 
-Se o Anvilary Workbench é útil para você, considere apoiá-lo:
-[Buy Me a Coffee](https://buymeacoffee.com/cvelasquez). O app sugere isso uma vez
-por versão, em uma faixa que você pode fechar, e não volta a sugerir até a
-próxima.
+Se o Anvilary Workbench é útil para você, considere apoiá-lo pelo
+[GitHub Sponsors](https://github.com/sponsors/alteixeira20). O link também está
+disponível em Configurações -> Sobre e na saída de inicialização.
 
 ---
 
 ## Licença
 
-AGPL-3.0-or-later para as modificações próprias da Anvilary; o código original do Agent Workbench continua sob a licença MIT. Veja [`LICENSE`](LICENSE) e [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM).
+AGPL-3.0-or-later para as modificações próprias da Anvilary; o código original do Agent Workbench continua sob a licença MIT. Veja [`LICENSE`](LICENSE), [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM), [`NOTICE`](NOTICE) e [`LICENSING.md`](LICENSING.md).
 
 O Anvilary Workbench é um projeto independente. Ele funciona com as CLIs do
 Claude Code, Codex, OpenCode, Antigravity e Pi, mas não é afiliado à Anthropic,
 à OpenAI, aos autores do OpenCode, ao Google nem à Earendil, nem é endossado por
 eles.
+
+---
+
+## Créditos
+
+O Anvilary Workbench é baseado no **Agent Workbench** de Christian Velasquez (`https://github.com/cvelasquez/agent-workbench`), publicado originalmente sob a licença MIT.
+
+O desenvolvimento posterior, a integração ao desktop Linux, a supervisão persistente de PTY, as abas isoladas do Chromium e os fluxos em múltiplos painéis são mantidos por Alexandre Teixeira / Anvilary Tools sob AGPL-3.0-or-later para as adições e modificações próprias da Anvilary.
+
+Mantenha os avisos originais de direitos autorais e licença nas distribuições.

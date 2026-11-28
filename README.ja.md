@@ -394,12 +394,22 @@ android/     the Android app, in Kotlin: the SSH tunnel, the interface, the noti
 
 ## プロジェクトを支援する
 
-Anvilary Workbench が役に立っているなら、支援をご検討ください：[Buy Me a Coffee](https://buymeacoffee.com/cvelasquez)。アプリ内でも、バージョンごとに一度だけ、閉じられる帯で支援を案内します。次のバージョンまで、再び表示されることはありません。
+Anvilary Workbench が役に立っているなら、[GitHub Sponsors](https://github.com/sponsors/alteixeira20) での支援をご検討ください。リンクは設定の「このアプリについて」と起動時のログにもあります。
 
 ---
 
 ## ライセンス
 
-Anvilary 独自の変更には AGPL-3.0-or-later が適用され、元の Agent Workbench のコードは引き続き MIT ライセンスです。[`LICENSE`](LICENSE) と [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM) を参照してください。
+Anvilary 独自の変更には AGPL-3.0-or-later が適用され、元の Agent Workbench のコードは引き続き MIT ライセンスです。[`LICENSE`](LICENSE)、[`LICENSE.UPSTREAM`](LICENSE.UPSTREAM)、[`NOTICE`](NOTICE)、[`LICENSING.md`](LICENSING.md) を参照してください。
 
 Anvilary Workbench は独立したプロジェクトです。Claude Code、Codex、OpenCode、Antigravity、Pi の各 CLI で動作しますが、Anthropic、OpenAI、OpenCode の作者、Google、Earendil のいずれとも提携しておらず、これらから承認や支持を受けたものでもありません。
+
+---
+
+## クレジット
+
+Anvilary Workbench は、Christian Velasquez 氏による **Agent Workbench**（`https://github.com/cvelasquez/agent-workbench`、元ライセンス: MIT License）を基に構築されています。
+
+その後の開発、Linux デスクトップ統合、永続的な PTY スーパーバイザ、分離された Chromium タブ、マルチペインワークフローは Alexandre Teixeira / Anvilary Tools によって保守されており、Anvilary による追加および変更には AGPL-3.0-or-later が適用されます。
+
+配布時には元の著作権表示およびライセンス表示を保持してください。

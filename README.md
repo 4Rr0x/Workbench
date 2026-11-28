@@ -141,7 +141,7 @@ anvi-bench start
 anvi-bench desktop
 ```
 
-`anvil-bench` and `maw` remain available as compatibility aliases of `anvi-bench`.
+`workbench` is available as an alias of `anvi-bench`. Obsolete `maw` and `anvil-bench` shims are cleaned up during installation and updates.
 
 Routine updates stage into an isolated release directory without interrupting running terminals:
 
@@ -220,15 +220,18 @@ The full list of documents is in the [documentation index](docs/README.md).
 
 ---
 
-## License and Attribution
+## License
 
 Anvilary Workbench is open-source software distributed under the **[GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](LICENSE)** for Anvilary-owned additions and modifications. Commercial and noncommercial use are permitted under the applicable license terms.
 
-### Provenance and Upstream Attribution
+Upstream code from **Agent Workbench** retains its original MIT permissions and notices, preserved verbatim in [LICENSE.UPSTREAM](LICENSE.UPSTREAM). The AGPL terms do not limit rights already granted for upstream MIT code, historical revisions retain the licenses under which they were received, and third-party dependencies retain their respective licenses. See [NOTICE](NOTICE) and [LICENSING.md](LICENSING.md) for scope, corresponding-source obligations, and distribution guidance.
 
-Workbench builds upon **Agent Workbench**, originally released under the MIT License. The upstream code retains its MIT permissions and notices, preserved verbatim in [LICENSE.UPSTREAM](LICENSE.UPSTREAM).
+---
 
-- Upstream Agent Workbench: Copyright (c) 2026 Christian Velasquez, MIT licensed.
-- Anvilary-specific extensions, Linux desktop shell, PTY supervisor, and multi-pane Chromium integration: Copyright (c) 2026 Alexandre Teixeira and applicable contributors.
+## Credits
 
-The AGPL terms do not limit rights already granted for upstream MIT code. Historical revisions retain the licenses under which they were received. Third-party dependencies retain their respective licenses. See [LICENSING.md](LICENSING.md) for scope, corresponding-source obligations, and distribution guidance.
+Anvilary Workbench builds upon **Agent Workbench** by Christian Velasquez (`https://github.com/cvelasquez/agent-workbench`), originally released under the MIT License.
+
+Further development, Linux desktop integration, persistent PTY supervision, isolated Chromium tabs, and multi-pane workflows are maintained by Alexandre Teixeira / Anvilary Tools under AGPL-3.0-or-later for Anvilary-owned additions and modifications.
+
+Please retain original copyright and license notices in distributions.

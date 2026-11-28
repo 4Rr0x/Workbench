@@ -9,7 +9,7 @@ This document defines the canonical identity of Anvilary Workbench and how an in
 | Product | My Amazing Workspace, MAW, Agent Workbench | Anvilary Workbench (short: Workbench) |
 | Root package | `agent-workbench` | `@anvilary/workbench` (private until distribution resumes; the `agent-workbench` npm name belongs to the upstream author and is never published from this fork) |
 | Workspace packages | `@agent-workbench/{shared,server,web,desktop}` | `@anvilary/workbench-{shared,server,web,desktop}` |
-| CLI | `maw`, `anvil-bench` | `anvi-bench`. `anvil-bench`, `maw` and `workbench` are compatibility shims that exec `anvi-bench`; help text names the invoked command |
+| CLI | `maw`, `anvil-bench` | `anvi-bench` (with `workbench` alias shim; obsolete `maw` and `anvil-bench` shims are retired on install/update) |
 | Environment variables | `MAW_*`, `AGENT_WORKBENCH_*` | `WORKBENCH_*` (see below) |
 | Desktop bridge and IPC | `window.mawChatGpt`, `maw:*` | `window.workbench`, `workbench:*` (no alias: desktop and web ship together) |
 | systemd units | `maw.service`, `maw-ptyd.service`, `maw-restart-helper` | `workbench.service`, `workbench-ptyd.service`, `workbench-restart-helper` |

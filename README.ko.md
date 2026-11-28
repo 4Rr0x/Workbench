@@ -394,12 +394,22 @@ android/     the Android app, in Kotlin: the SSH tunnel, the interface, the noti
 
 ## 프로젝트 후원
 
-Anvilary Workbench가 유용하다면 [Buy Me a Coffee](https://buymeacoffee.com/cvelasquez)로 후원을 고려해 주세요. 앱은 버전마다 한 번, 닫을 수 있는 배너로 후원을 제안하며, 다음 버전이 나올 때까지 다시 표시하지 않습니다.
+Anvilary Workbench가 유용하다면 [GitHub Sponsors](https://github.com/sponsors/alteixeira20)로 후원을 고려해 주세요. 후원 링크는 설정의 정보 화면과 시작 출력에서도 확인할 수 있습니다.
 
 ---
 
 ## 라이선스
 
-Anvilary 고유의 변경 사항에는 AGPL-3.0-or-later이 적용되며 원래 Agent Workbench 코드는 MIT 라이선스를 유지합니다. [`LICENSE`](LICENSE) 및 [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM)을 참고하세요.
+Anvilary 고유의 변경 사항에는 AGPL-3.0-or-later이 적용되며 원래 Agent Workbench 코드는 MIT 라이선스를 유지합니다. [`LICENSE`](LICENSE), [`LICENSE.UPSTREAM`](LICENSE.UPSTREAM), [`NOTICE`](NOTICE), [`LICENSING.md`](LICENSING.md)를 참고하세요.
 
 Anvilary Workbench는 독립 프로젝트입니다. Claude Code, Codex, OpenCode, Antigravity, Pi CLI와 함께 작동하지만, Anthropic, OpenAI, OpenCode 제작자, Google, Earendil과 제휴 관계가 없으며 이들로부터 보증을 받지도 않았습니다.
+
+---
+
+## 크레딧
+
+Anvilary Workbench는 원래 MIT 라이선스로 배포된 Christian Velasquez의 **Agent Workbench**(`https://github.com/cvelasquez/agent-workbench`)를 기반으로 만들어졌습니다.
+
+추가 개발, Linux 데스크톱 통합, 영구 PTY 슈퍼바이저, 격리된 Chromium 탭, 다중 창 워크플로는 Alexandre Teixeira / Anvilary Tools가 유지 관리하며, Anvilary의 추가 및 수정 사항에는 AGPL-3.0-or-later가 적용됩니다.
+
+배포 시 원본 저작권 및 라이선스 고지를 유지해 주세요.

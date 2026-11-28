@@ -1,6 +1,6 @@
 # Anvilary Workbench on Ubuntu
 
-Open **Workbench** (**Anvilary Workbench**) from the application menu, or run `anvi-bench desktop` (`anvil-bench` and `maw` are compatibility aliases). The desktop
+Open **Workbench** (**Anvilary Workbench**) from the application menu, or run `anvi-bench desktop` (`workbench` is an alias). The desktop
 launcher opens the verified running release in the existing Electron profile.
 It uses the user service and starts the current release if it is stopped. It
 does not activate a staged release. `pnpm desktop` starts a development fixture.
@@ -15,7 +15,7 @@ sh scripts/workbench/install.sh --integrate-desktop
 systemctl --user is-enabled workbench.service workbench-ptyd.service
 ```
 
-This updates the command helpers (`anvi-bench` and its compatibility shims) and **Workbench** launcher, installs the icon as
+This updates the command helpers (`anvi-bench` and `workbench`) and **Workbench** launcher, installs the icon as
 `workbench`, and enables both existing user services at login. It does not
 replace the unit files, start or restart either service, install a system
 package, or migrate workspace data. It also works after a full poweroff: the

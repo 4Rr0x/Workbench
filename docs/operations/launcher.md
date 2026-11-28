@@ -1,6 +1,6 @@
 # Launcher and CLI (`anvi-bench`)
 
-`anvi-bench` controls, inspects, opens and updates the Workbench systemd user service. `anvi-bench`, `maw` and `workbench` are compatibility aliases: two-line shims that exec `anvi-bench`, so help text names the command you typed.
+`anvi-bench` controls, inspects, opens and updates the Workbench systemd user service. `workbench` is an alias shim that execs `anvi-bench`, so help text names the command you typed. Obsolete `maw` and `anvil-bench` aliases have been retired.
 
 | Item | Location |
 |---|---|
