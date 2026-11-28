@@ -520,20 +520,30 @@ else
   fail "check-desktop-build.mjs should succeed when WORKBENCH_HEADLESS=1 and activation helper is bootstrapped"
 fi
 
-# ---- Test 25: wb_cleanup_obsolete_launchers removes only verified Workbench shims ----
-begin "25. wb_cleanup_obsolete_launchers removes verified Workbench shims and preserves user commands"
+# ---- Test 25: wb_cleanup_obsolete_launchers removes only UID-owned verified Workbench shims ----
+begin "25. wb_cleanup_obsolete_launchers checks filesystem UID ownership and shim contents"
 td=$(make_test_dir)
-mkdir -p "$td/bin" "$td/lib" "$td/other"
+mkdir -p "$td/bin" "$td/lib" "$td/other" "$td/foreign" "$td/mockbin"
 printf '#!/bin/sh\nWORKBENCH_CLI_NAME=maw exec "$(dirname -- "$0")/anvi-bench" "$@"\n' > "$td/bin/maw"
 printf '#!/bin/sh\nWORKBENCH_CLI_NAME=anvil-bench exec "$(dirname "$0")/anvi-bench" "$@"\n' > "$td/lib/anvil-bench"
 printf '#!/bin/sh\necho user-owned\n' > "$td/other/maw"
 ln -s /bin/true "$td/other/anvil-bench"
-( . "$script_dir/lib.sh"; wb_cleanup_obsolete_launchers "$td/bin" "$td/lib" "$td/other" )
+printf '#!/bin/sh\nWORKBENCH_CLI_NAME=maw exec "$(dirname -- "$0")/anvi-bench" "$@"\n' > "$td/foreign/maw"
+cat > "$td/mockbin/stat" << 'EOF'
+#!/bin/sh
+case "$*" in
+  *"/foreign/maw") printf '99999\n'; exit 0 ;;
+esac
+exec /usr/bin/stat "$@"
+EOF
+chmod +x "$td/mockbin/stat"
+( PATH="$td/mockbin:$PATH"; . "$script_dir/lib.sh"; wb_cleanup_obsolete_launchers "$td/bin" "$td/lib" "$td/other" "$td/foreign" )
 if [ ! -e "$td/bin/maw" ] && [ ! -e "$td/lib/anvil-bench" ] &&
-   [ -f "$td/other/maw" ] && [ -L "$td/other/anvil-bench" ]; then
+   [ -f "$td/other/maw" ] && [ -L "$td/other/anvil-bench" ] &&
+   [ -f "$td/foreign/maw" ]; then
   ok
 else
-  fail "wb_cleanup_obsolete_launchers must delete only verified Workbench shims"
+  fail "wb_cleanup_obsolete_launchers must delete only UID-owned verified Workbench shims"
 fi
 
 # ---- Summary ----

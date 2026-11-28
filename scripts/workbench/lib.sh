@@ -424,15 +424,21 @@ wb_refresh_desktop_assets_if_enabled() {
   wb_refresh_desktop_assets "${1:-}"
 }
 
-# Remove obsolete Workbench-owned launcher wrappers (maw, anvil-bench) only when ownership
-# is verified by regular-file type and exact 2-line shim contents. Arbitrary user commands
-# with the same names are never touched.
+# Remove obsolete Workbench-owned launcher wrappers (maw, anvil-bench) only when actual
+# filesystem UID ownership, regular non-symlink file type, and exact 2-line shim contents
+# all verify cleanly. Matching file contents alone never suffices to delete a command.
 wb_cleanup_obsolete_launchers() {
+  _my_uid=$(id -u 2>/dev/null || true)
+  [ -n "$_my_uid" ] || return 0
   for _dir in "$@"; do
     [ -n "$_dir" ] && [ -d "$_dir" ] || continue
+    _dir_uid=$(stat -Lc '%u' "$_dir" 2>/dev/null || stat -Lf '%u' "$_dir" 2>/dev/null || true)
+    [ "$_dir_uid" = "$_my_uid" ] || continue
     for _alias in maw anvil-bench; do
       _target="$_dir/$_alias"
       [ -f "$_target" ] && [ ! -L "$_target" ] || continue
+      _target_uid=$(stat -c '%u' "$_target" 2>/dev/null || stat -f '%u' "$_target" 2>/dev/null || true)
+      [ "$_target_uid" = "$_my_uid" ] || continue
       if awk -v alias="$_alias" '
         BEGIN { l1 = 0; l2 = 0; bad = 0 }
         NR == 1 { if ($0 == "#!/bin/sh") l1 = 1; else bad = 1; next }
