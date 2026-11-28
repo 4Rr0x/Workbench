@@ -702,3 +702,219 @@ test('failed lookup is not cached and recovers immediately on subsequent call, a
     await fx.cleanup();
   }
 });
+
+test('F1: concurrent callers share trusted host discovery while validating caller runtime dir, fallback, SSH, and remote launches independently', async () => {
+  const fx = await createIsolatedFixture();
+  try {
+    await fx.createWaylandSocket('wayland-0');
+    await fx.createX11Socket(0);
+    const xauth = await fx.createXauthority();
+    const isolatedRuntime = path.join(fx.root, 'profile-runtime');
+    await fs.mkdir(isolatedRuntime, { recursive: true, mode: 0o700 });
+
+    const seenCmdEnvs: NodeJS.ProcessEnv[] = [];
+    let systemctlCalls = 0;
+
+    const resolver = createGraphicalSessionEnvResolver({
+      platform: 'linux',
+      uid: fx.uid,
+      hostEnv: {
+        PATH: '/trusted/bin:/usr/bin',
+        XDG_RUNTIME_DIR: fx.runtimeDir,
+        DBUS_SESSION_BUS_ADDRESS: `unix:path=${fx.runtimeDir}/trusted-bus`,
+        ANTHROPIC_API_KEY: 'must-not-leak-to-cmd',
+      },
+      x11SocketDir: fx.x11Dir,
+      runCommand: async (file, args, opts): Promise<CommandExecResult> => {
+        seenCmdEnvs.push(opts.env);
+        if (file === 'systemctl') {
+          systemctlCalls++;
+          await new Promise((r) => setTimeout(r, 30));
+          return {
+            stdout: [
+              'DISPLAY=:0',
+              'WAYLAND_DISPLAY=wayland-0',
+              `XAUTHORITY=${xauth}`,
+              'XDG_SESSION_TYPE=wayland',
+              'XDG_CURRENT_DESKTOP=ubuntu:GNOME',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'show-user') {
+          return { stdout: `Display=5\nSessions=5\nRuntimePath=${fx.runtimeDir}\n`, stderr: '' };
+        }
+        return {
+          stdout: `Id=5\nUser=${fx.uid}\nState=active\nActive=yes\nType=wayland\nClass=user\nRemote=no\nDisplay=\nDesktop=\n`,
+          stderr: '',
+        };
+      },
+    });
+
+    const [profileRes, standardRes, remoteRes] = await Promise.all([
+      resolver({
+        PATH: '/caller-profile/bin',
+        XDG_RUNTIME_DIR: isolatedRuntime,
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/caller-profile/bus',
+        TAG: 'profile',
+      }),
+      resolver({
+        XDG_RUNTIME_DIR: fx.runtimeDir,
+        TAG: 'standard',
+      }),
+      resolver(
+        {
+          XDG_RUNTIME_DIR: fx.runtimeDir,
+          DISPLAY: ':0',
+          WAYLAND_DISPLAY: 'wayland-0',
+          TAG: 'remote',
+        },
+        { remoteClient: true },
+      ),
+    ]);
+
+    assert.equal(systemctlCalls, 1);
+    for (const cmdEnv of seenCmdEnvs) {
+      assert.equal(cmdEnv['PATH'], '/trusted/bin:/usr/bin');
+      assert.equal(cmdEnv['XDG_RUNTIME_DIR'], fx.runtimeDir);
+      assert.equal(cmdEnv['DBUS_SESSION_BUS_ADDRESS'], `unix:path=${fx.runtimeDir}/trusted-bus`);
+      assert.equal('ANTHROPIC_API_KEY' in cmdEnv, false);
+    }
+
+    // Standard local caller receives validated host graphical env.
+    assert.equal(standardRes['WAYLAND_DISPLAY'], 'wayland-0');
+    assert.equal(standardRes['DISPLAY'], ':0');
+    assert.equal(standardRes['XAUTHORITY'], xauth);
+
+    // Caller with a separate profile XDG_RUNTIME_DIR never gets a relative WAYLAND_DISPLAY
+    // validated in another directory and retains its profile XDG_RUNTIME_DIR unchanged.
+    assert.equal(profileRes['XDG_RUNTIME_DIR'], isolatedRuntime);
+    assert.equal('WAYLAND_DISPLAY' in profileRes, false);
+    assert.equal('DISPLAY' in profileRes, false);
+    assert.equal('XAUTHORITY' in profileRes, false);
+
+    // Remote caller always withholds host graphical env.
+    assert.equal('DISPLAY' in remoteRes, false);
+    assert.equal('WAYLAND_DISPLAY' in remoteRes, false);
+
+    // Non-systemd Linux fallback: concurrent SSH caller, local caller, and custom runtime dir
+    // must evaluate their own baseEnv independently without bleeding across inFlight.
+    const enoent = Object.assign(new Error('spawn systemctl ENOENT'), { code: 'ENOENT' });
+    const nonSystemdResolver = createGraphicalSessionEnvResolver({
+      platform: 'linux',
+      uid: fx.uid,
+      hostEnv: { PATH: '/usr/bin' },
+      x11SocketDir: fx.x11Dir,
+      runCommand: async () => {
+        await new Promise((r) => setTimeout(r, 25));
+        throw enoent;
+      },
+    });
+
+    const [sshFallback, localX11Fallback, customRuntimeWayland] = await Promise.all([
+      nonSystemdResolver({
+        XDG_RUNTIME_DIR: fx.runtimeDir,
+        SSH_CONNECTION: '10.0.0.1 1234 10.0.0.2 22',
+        DISPLAY: ':0',
+        WAYLAND_DISPLAY: 'wayland-0',
+        XDG_SESSION_TYPE: 'wayland',
+      }),
+      nonSystemdResolver({
+        XDG_RUNTIME_DIR: fx.runtimeDir,
+        DISPLAY: ':0',
+        XAUTHORITY: xauth,
+        XDG_SESSION_TYPE: 'x11',
+      }),
+      nonSystemdResolver({
+        XDG_RUNTIME_DIR: isolatedRuntime,
+        WAYLAND_DISPLAY: 'wayland-0',
+        XDG_SESSION_TYPE: 'wayland',
+      }),
+    ]);
+
+    assert.equal('DISPLAY' in sshFallback, false);
+    assert.equal('WAYLAND_DISPLAY' in sshFallback, false);
+    assert.equal(localX11Fallback['DISPLAY'], ':0');
+    assert.equal(localX11Fallback['XAUTHORITY'], xauth);
+    assert.equal(localX11Fallback['XDG_SESSION_TYPE'], 'x11');
+    assert.equal('WAYLAND_DISPLAY' in customRuntimeWayland, false);
+    assert.equal(customRuntimeWayland['XDG_RUNTIME_DIR'], isolatedRuntime);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('F2: rejects incomplete discovery (>32 sessions, partial session failure, malformed metadata, unavailable logind) and recovers afterwards', async () => {
+  const fx = await createIsolatedFixture();
+  try {
+    await fx.createWaylandSocket('wayland-0');
+    await fx.createX11Socket(0);
+    const xauth = await fx.createXauthority();
+
+    let mode: 'too-many' | 'one-failed' | 'malformed' | 'logind-unavailable' | 'healthy' = 'too-many';
+    const resolver = createGraphicalSessionEnvResolver({
+      platform: 'linux',
+      uid: fx.uid,
+      hostEnv: { PATH: '/usr/bin', XDG_RUNTIME_DIR: fx.runtimeDir },
+      x11SocketDir: fx.x11Dir,
+      runCommand: async (file, args): Promise<CommandExecResult> => {
+        if (file === 'systemctl') {
+          return {
+            stdout: [
+              'DISPLAY=:0',
+              'WAYLAND_DISPLAY=wayland-0',
+              `XAUTHORITY=${xauth}`,
+              'XDG_SESSION_TYPE=wayland',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        if (mode === 'logind-unavailable') {
+          throw Object.assign(new Error('Failed to connect to system scope bus'), { code: 1 });
+        }
+        if (args[0] === 'show-user') {
+          if (mode === 'too-many') {
+            const ids = Array.from({ length: 33 }, (_, i) => String(i + 1)).join(' ');
+            return { stdout: `Display=1\nSessions=${ids}\nRuntimePath=${fx.runtimeDir}\n`, stderr: '' };
+          }
+          if (mode === 'one-failed') {
+            return { stdout: `Display=5\nSessions=5 6\nRuntimePath=${fx.runtimeDir}\n`, stderr: '' };
+          }
+          return { stdout: `Display=5\nSessions=5\nRuntimePath=${fx.runtimeDir}\n`, stderr: '' };
+        }
+        if (mode === 'one-failed' && args[1] === '6') {
+          throw new Error('Failed to query session 6');
+        }
+        if (mode === 'malformed') {
+          return {
+            stdout: 'Id=5\nCORRUPT_LINE\nState=active\n',
+            stderr: '',
+          };
+        }
+        return {
+          stdout: `Id=${args[1]}\nUser=${fx.uid}\nState=active\nActive=yes\nType=wayland\nClass=user\nRemote=no\nDisplay=\nDesktop=\n`,
+          stderr: '',
+        };
+      },
+    });
+
+    for (const rejectedMode of ['too-many', 'one-failed', 'malformed', 'logind-unavailable'] as const) {
+      mode = rejectedMode;
+      const out = await resolver({ XDG_RUNTIME_DIR: fx.runtimeDir, DISPLAY: ':99' });
+      assert.equal('DISPLAY' in out, false, `${rejectedMode} must withhold DISPLAY`);
+      assert.equal('WAYLAND_DISPLAY' in out, false, `${rejectedMode} must withhold WAYLAND_DISPLAY`);
+      assert.equal('XAUTHORITY' in out, false, `${rejectedMode} must withhold XAUTHORITY`);
+      assert.equal('XDG_SESSION_TYPE' in out, false, `${rejectedMode} must withhold XDG_SESSION_TYPE`);
+    }
+
+    // Immediate recovery once discovery returns a valid unique active session.
+    mode = 'healthy';
+    const recovered = await resolver({ XDG_RUNTIME_DIR: fx.runtimeDir });
+    assert.equal(recovered['DISPLAY'], ':0');
+    assert.equal(recovered['WAYLAND_DISPLAY'], 'wayland-0');
+    assert.equal(recovered['XAUTHORITY'], xauth);
+    assert.equal(recovered['XDG_SESSION_TYPE'], 'wayland');
+  } finally {
+    await fx.cleanup();
+  }
+});

@@ -333,6 +333,8 @@ test('TERMINAL ENVIRONMENT 4: Persistent PTY lifecycle handles pre-login startup
   const prevDisplay = process.env['DISPLAY'];
   const prevWayland = process.env['WAYLAND_DISPLAY'];
   const prevXauth = process.env['XAUTHORITY'];
+  const prevRuntimeDir = process.env['XDG_RUNTIME_DIR'];
+  process.env['XDG_RUNTIME_DIR'] = fx.runtimeDir;
   process.env['DISPLAY'] = ':99';
   process.env['WAYLAND_DISPLAY'] = 'wayland-stale';
   process.env['XAUTHORITY'] = path.join(fx.runtimeDir, 'stale-xauth');
@@ -413,6 +415,8 @@ test('TERMINAL ENVIRONMENT 4: Persistent PTY lifecycle handles pre-login startup
     else process.env['WAYLAND_DISPLAY'] = prevWayland;
     if (prevXauth === undefined) delete process.env['XAUTHORITY'];
     else process.env['XAUTHORITY'] = prevXauth;
+    if (prevRuntimeDir === undefined) delete process.env['XDG_RUNTIME_DIR'];
+    else process.env['XDG_RUNTIME_DIR'] = prevRuntimeDir;
 
     await registry.disposeAll();
     try { await supervisor.close({ killAll: true }); } catch {}
@@ -460,6 +464,8 @@ test('TERMINAL ENVIRONMENT 5: Direct PTY, concurrent opens, shell integration, a
     },
   );
 
+  const prevRuntimeDir = process.env['XDG_RUNTIME_DIR'];
+  process.env['XDG_RUNTIME_DIR'] = fx.runtimeDir;
   try {
     // 1. Direct PTY launch + concurrent launches.
     const opened = await Promise.all([
@@ -569,6 +575,8 @@ test('TERMINAL ENVIRONMENT 5: Direct PTY, concurrent opens, shell integration, a
       assert.ok(bashOutput.includes('.history'), `Expected WORKBENCH_TERMINAL_HISTFILE in bash output: ${bashOutput}`);
     }
   } finally {
+    if (prevRuntimeDir === undefined) delete process.env['XDG_RUNTIME_DIR'];
+    else process.env['XDG_RUNTIME_DIR'] = prevRuntimeDir;
     await registry.disposeAll();
     await bashRegistry.disposeAll();
     await fx.cleanup();
@@ -719,6 +727,8 @@ test('TERMINAL ENVIRONMENT 6: Remote access paired devices do not receive host g
   };
 
   const { DEVICE_COOKIE } = await import('../../../src/security/request-guards.js');
+  const prevRuntimeDir = process.env['XDG_RUNTIME_DIR'];
+  process.env['XDG_RUNTIME_DIR'] = fx.runtimeDir;
   try {
     const localTermId = await openViaWs({}, `/ws?token=${HOST_TOKEN}`);
     const localPid = registry.pidOf(localTermId)!;
@@ -781,6 +791,8 @@ test('TERMINAL ENVIRONMENT 6: Remote access paired devices do not receive host g
       remoteWs.close();
     }
   } finally {
+    if (prevRuntimeDir === undefined) delete process.env['XDG_RUNTIME_DIR'];
+    else process.env['XDG_RUNTIME_DIR'] = prevRuntimeDir;
     detach();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await registry.disposeAll();

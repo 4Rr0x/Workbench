@@ -71,6 +71,7 @@ export type CommandRunner = (
 export interface GraphicalSessionResolverOptions {
   readonly platform?: NodeJS.Platform;
   readonly uid?: number;
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly x11SocketDir?: string;
   readonly systemctlBin?: string;
   readonly loginctlBin?: string;
@@ -144,12 +145,14 @@ function defaultRunCommand(
   });
 }
 
-function sanitizedCommandEnv(baseEnv: Record<string, string>): NodeJS.ProcessEnv {
+function sanitizedCommandEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { LC_ALL: 'C' };
-  if (typeof baseEnv['PATH'] === 'string') env['PATH'] = baseEnv['PATH'];
-  if (typeof baseEnv['XDG_RUNTIME_DIR'] === 'string') env['XDG_RUNTIME_DIR'] = baseEnv['XDG_RUNTIME_DIR'];
-  if (typeof baseEnv['DBUS_SESSION_BUS_ADDRESS'] === 'string') {
-    env['DBUS_SESSION_BUS_ADDRESS'] = baseEnv['DBUS_SESSION_BUS_ADDRESS'];
+  if (typeof hostEnv['PATH'] === 'string') env['PATH'] = hostEnv['PATH'];
+  if (typeof hostEnv['XDG_RUNTIME_DIR'] === 'string') env['XDG_RUNTIME_DIR'] = hostEnv['XDG_RUNTIME_DIR'];
+  if (typeof hostEnv['DBUS_SESSION_BUS_ADDRESS'] === 'string') {
+    env['DBUS_SESSION_BUS_ADDRESS'] = hostEnv['DBUS_SESSION_BUS_ADDRESS'];
   }
   return env;
 }
@@ -250,23 +253,34 @@ export function parseSystemdEnvironment(stdout: string): GraphicalEnvMap {
   return result;
 }
 
-function parseKeyValueLines(stdout: string): Record<string, string> {
+function parseStrictKeyValueLines(stdout: string): Record<string, string> | null {
   const result: Record<string, string> = {};
   for (const line of stdout.split(/\r?\n/)) {
     if (line.length === 0) continue;
     const eqIdx = line.indexOf('=');
-    if (eqIdx <= 0) continue;
+    if (eqIdx <= 0) return null;
     const key = line.slice(0, eqIdx);
     const value = line.slice(eqIdx + 1);
-    if (!CONTROL_CHARS_RE.test(value)) {
-      result[key] = value;
-    }
+    if (CONTROL_CHARS_RE.test(value)) return null;
+    result[key] = value;
   }
   return result;
 }
 
 function isErrorWithCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code;
+}
+
+function isTransientLoginctlError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const err = error as { killed?: boolean; signal?: string; message?: string; stderr?: string };
+  if (err.killed === true || typeof err.signal === 'string') return true;
+  const text = `${err.message ?? ''}\n${err.stderr ?? ''}`;
+  return (
+    text.includes('timed out') ||
+    text.includes('Connection timed out') ||
+    text.includes('Access denied')
+  );
 }
 
 function isSystemdUnavailableError(error: unknown): boolean {
@@ -305,19 +319,15 @@ function isValidRuntimeDir(dir: string, uid: number | null): boolean {
   }
 }
 
-function resolveValidatedRuntimeDir(
-  preferredRuntimePath: string | undefined,
-  baseEnv: Record<string, string>,
-  uid: number | null,
-): string | null {
-  const candidates: string[] = [];
-  if (preferredRuntimePath) candidates.push(preferredRuntimePath);
-  if (typeof baseEnv['XDG_RUNTIME_DIR'] === 'string') candidates.push(baseEnv['XDG_RUNTIME_DIR']);
-  if (uid !== null) candidates.push(`/run/user/${uid}`);
-  for (const candidate of candidates) {
-    if (isValidRuntimeDir(candidate, uid)) return candidate;
-  }
-  return null;
+/**
+ * Resolves the validated XDG_RUNTIME_DIR that the spawned child itself will use.
+ * A relative WAYLAND_DISPLAY must only be validated against this exact runtime dir
+ * so a socket in another directory is never paired with a child using a different dir.
+ */
+function resolveCallerRuntimeDir(baseEnv: Record<string, string>, uid: number | null): string | null {
+  const dir = baseEnv['XDG_RUNTIME_DIR'];
+  if (typeof dir !== 'string' || dir.length === 0) return null;
+  return isValidRuntimeDir(dir, uid) ? dir : null;
 }
 
 function isValidWaylandSocket(
@@ -519,7 +529,62 @@ type LoginctlLookupResult =
   | { readonly status: 'unavailable' }
   | { readonly status: 'none'; readonly runtimePath?: string }
   | { readonly status: 'ambiguous'; readonly runtimePath?: string }
+  | { readonly status: 'incomplete'; readonly runtimePath?: string }
   | { readonly status: 'single'; readonly session: LoginctlSessionInfo; readonly runtimePath?: string };
+
+type SystemdDiscoveryResult =
+  | { readonly status: 'ok'; readonly env: GraphicalEnvMap }
+  | { readonly status: 'unavailable' }
+  | { readonly status: 'failed' };
+
+interface HostGraphicalDiscovery {
+  readonly systemd: SystemdDiscoveryResult;
+  readonly loginctl: LoginctlLookupResult;
+}
+
+function parseSessionInfo(sid: string, stdout: string): LoginctlSessionInfo | null {
+  const fields = parseStrictKeyValueLines(stdout);
+  if (fields === null) return null;
+
+  const id = fields['Id'];
+  const user = fields['User'];
+  const state = fields['State'];
+  const active = fields['Active'];
+  const type = fields['Type'];
+  const sessionClass = fields['Class'];
+  const remote = fields['Remote'];
+
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    !SESSION_ID_RE.test(id) ||
+    id !== sid ||
+    typeof user !== 'string' ||
+    !/^\d+$/.test(user) ||
+    typeof state !== 'string' ||
+    state.length === 0 ||
+    (active !== 'yes' && active !== 'no') ||
+    typeof type !== 'string' ||
+    type.length === 0 ||
+    typeof sessionClass !== 'string' ||
+    sessionClass.length === 0 ||
+    (remote !== 'yes' && remote !== 'no')
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    user,
+    state,
+    active,
+    type,
+    sessionClass,
+    remote,
+    display: fields['Display'] ?? '',
+    desktop: fields['Desktop'] ?? '',
+  };
+}
 
 async function queryLoginctlSession(
   runCommand: CommandRunner,
@@ -539,17 +604,28 @@ async function queryLoginctlSession(
     userStdout = res.stdout;
   } catch (error) {
     if (isLoginctlUnavailableError(error)) return { status: 'unavailable' };
+    if (isTransientLoginctlError(error)) return { status: 'incomplete' };
     // User is not logged in / has no active logind sessions.
     return { status: 'none' };
   }
 
-  const userFields = parseKeyValueLines(userStdout);
+  const userFields = parseStrictKeyValueLines(userStdout);
+  if (userFields === null) {
+    return { status: 'incomplete' };
+  }
+
+  const rawTokens = (userFields['Sessions'] ?? '').trim();
+  const sessionTokens = rawTokens.length === 0 ? [] : rawTokens.split(/\s+/);
+  if (sessionTokens.some((sid) => !SESSION_ID_RE.test(sid))) {
+    return { status: 'incomplete', runtimePath: userFields['RuntimePath'] || undefined };
+  }
+  if (sessionTokens.length > MAX_LOGINCTL_SESSIONS) {
+    return { status: 'incomplete', runtimePath: userFields['RuntimePath'] || undefined };
+  }
+
   const userInfo: LoginctlUserInfo = {
     display: userFields['Display'] ?? '',
-    sessions: (userFields['Sessions'] ?? '')
-      .split(/\s+/)
-      .filter((sid) => sid.length > 0 && SESSION_ID_RE.test(sid))
-      .slice(0, MAX_LOGINCTL_SESSIONS),
+    sessions: sessionTokens,
     runtimePath: userFields['RuntimePath'] ?? '',
   };
 
@@ -558,7 +634,7 @@ async function queryLoginctlSession(
   }
 
   const sessionResults = await Promise.all(
-    userInfo.sessions.map(async (sid): Promise<LoginctlSessionInfo | null> => {
+    userInfo.sessions.map(async (sid): Promise<{ ok: true; session: LoginctlSessionInfo } | { ok: false }> => {
       try {
         const res = await runCommand(
           loginctlBin,
@@ -577,35 +653,33 @@ async function queryLoginctlSession(
           ],
           { timeoutMs, maxBufferBytes, env: cmdEnv },
         );
-        const fields = parseKeyValueLines(res.stdout);
-        return {
-          id: fields['Id'] ?? sid,
-          user: fields['User'] ?? '',
-          state: fields['State'] ?? '',
-          active: fields['Active'] ?? '',
-          type: fields['Type'] ?? '',
-          sessionClass: fields['Class'] ?? '',
-          remote: fields['Remote'] ?? '',
-          display: fields['Display'] ?? '',
-          desktop: fields['Desktop'] ?? '',
-        };
+        const session = parseSessionInfo(sid, res.stdout);
+        return session ? { ok: true, session } : { ok: false };
       } catch {
-        return null;
+        return { ok: false };
       }
     }),
   );
 
+  // If any session query failed or yielded malformed metadata, uniqueness
+  // cannot be verified; reject conservatively as incomplete.
+  if (sessionResults.some((result) => !result.ok)) {
+    return { status: 'incomplete', runtimePath: userInfo.runtimePath || undefined };
+  }
+
   // All non-closing local graphical user sessions share the same per-UID
   // systemd --user environment block; reject if multiple exist concurrently.
-  const localGraphical = sessionResults.filter(
-    (s): s is LoginctlSessionInfo =>
-      s !== null &&
-      s.user === String(uid) &&
-      s.sessionClass === 'user' &&
-      s.remote === 'no' &&
-      (s.state === 'active' || s.state === 'online') &&
-      GRAPHICAL_SESSION_TYPES.has(s.type),
-  );
+  const localGraphical = sessionResults
+    .filter((result): result is { ok: true; session: LoginctlSessionInfo } => result.ok)
+    .map((result) => result.session)
+    .filter(
+      (s) =>
+        s.user === String(uid) &&
+        s.sessionClass === 'user' &&
+        s.remote === 'no' &&
+        (s.state === 'active' || s.state === 'online') &&
+        GRAPHICAL_SESSION_TYPES.has(s.type),
+    );
 
   if (localGraphical.length === 0) {
     return { status: 'none', runtimePath: userInfo.runtimePath || undefined };
@@ -629,14 +703,16 @@ async function queryLoginctlSession(
 
 /**
  * Creates a bounded, non-interactive graphical session environment resolver.
- * Concurrent calls share one in-flight lookup so parallel launches observe a
- * consistent snapshot without retaining a stale TTL cache across logins/logouts.
+ * Concurrent calls share only trusted host-session discovery using the backend
+ * command environment, while caller-specific fallback and socket validation
+ * run independently per caller.
  */
 export function createGraphicalSessionEnvResolver(
   options: GraphicalSessionResolverOptions = {},
 ): GraphicalEnvResolver {
   const platform = options.platform ?? process.platform;
   const uid = options.uid ?? (typeof process.getuid === 'function' ? process.getuid() : null);
+  const hostEnv = options.hostEnv ?? process.env;
   const x11SocketDir = options.x11SocketDir ?? '/tmp/.X11-unix';
   const systemctlBin = options.systemctlBin ?? 'systemctl';
   const loginctlBin = options.loginctlBin ?? 'loginctl';
@@ -644,73 +720,86 @@ export function createGraphicalSessionEnvResolver(
   const maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
   const runCommand = options.runCommand ?? defaultRunCommand;
 
-  let inFlight: Promise<GraphicalEnvMap> | null = null;
+  let inFlight: Promise<HostGraphicalDiscovery> | null = null;
 
-  const lookupHostGraphicalEnv = (baseEnv: Record<string, string>): Promise<GraphicalEnvMap> => {
+  const discoverHostGraphicalSession = (): Promise<HostGraphicalDiscovery> => {
     if (inFlight !== null) return inFlight;
 
-    const job = (async (): Promise<GraphicalEnvMap> => {
-      const cmdEnv = sanitizedCommandEnv(baseEnv);
+    const job = (async (): Promise<HostGraphicalDiscovery> => {
+      const cmdEnv = sanitizedCommandEnv(hostEnv);
 
-      const systemdPromise = (async () =>
+      const systemdPromise: Promise<SystemdDiscoveryResult> = (async () =>
         runCommand(systemctlBin, ['--user', 'show-environment'], {
           timeoutMs,
           maxBufferBytes,
           env: cmdEnv,
         })
       )()
-        .then((res) => ({ ok: true as const, env: parseSystemdEnvironment(res.stdout) }))
-        .catch((error: unknown) => ({ ok: false as const, unavailable: isSystemdUnavailableError(error) }));
+        .then((res): SystemdDiscoveryResult => ({
+          status: 'ok',
+          env: parseSystemdEnvironment(res.stdout),
+        }))
+        .catch((error: unknown): SystemdDiscoveryResult => ({
+          status: isSystemdUnavailableError(error) ? 'unavailable' : 'failed',
+        }));
 
       const loginctlPromise: Promise<LoginctlLookupResult> =
         uid === null
           ? Promise.resolve({ status: 'unavailable' })
           : queryLoginctlSession(runCommand, loginctlBin, uid, timeoutMs, maxBufferBytes, cmdEnv);
 
-      const [systemdResult, loginctlResult] = await Promise.all([systemdPromise, loginctlPromise]);
-
-      const preferredRuntimePath =
-        loginctlResult.status !== 'unavailable' ? loginctlResult.runtimePath : undefined;
-      const runtimeDir = resolveValidatedRuntimeDir(preferredRuntimePath, baseEnv, uid);
-
-      if (systemdResult.ok) {
-        if (loginctlResult.status === 'none' || loginctlResult.status === 'ambiguous') {
-          return {};
-        }
-        return validateCandidates(systemdResult.env, {
-          runtimeDir,
-          x11SocketDir,
-          uid,
-          session: loginctlResult.status === 'single' ? loginctlResult.session : null,
-        });
-      }
-
-      if (!systemdResult.unavailable) {
-        // systemd lookup failed or timed out without indicating absence of systemd:
-        // do not re-inject stale display variables; keep terminal usable.
-        return {};
-      }
-
-      // Non-systemd Linux fallback: preserve validated local graphical variables
-      // already in baseEnv when not inside an SSH/remote or ambiguous session.
-      if (loginctlResult.status === 'none' || loginctlResult.status === 'ambiguous') {
-        return {};
-      }
-      if (isSshRemoteEnvironment(baseEnv)) {
-        return {};
-      }
-      return validateCandidates(extractAllowlistedFromEnv(baseEnv), {
-        runtimeDir,
-        x11SocketDir,
-        uid,
-        session: loginctlResult.status === 'single' ? loginctlResult.session : null,
-      });
+      const [systemd, loginctl] = await Promise.all([systemdPromise, loginctlPromise]);
+      return { systemd, loginctl };
     })().finally(() => {
       if (inFlight === job) inFlight = null;
     });
 
     inFlight = job;
     return job;
+  };
+
+  const resolveCallerGraphicalEnv = (
+    baseEnv: Record<string, string>,
+    discovery: HostGraphicalDiscovery,
+  ): GraphicalEnvMap => {
+    const callerRuntimeDir = resolveCallerRuntimeDir(baseEnv, uid);
+
+    if (discovery.systemd.status === 'ok') {
+      // With systemd present, require a verified unique active graphical session.
+      // Withhold unverified manager variables on none, ambiguous, incomplete, or unavailable logind.
+      if (discovery.loginctl.status !== 'single') {
+        return {};
+      }
+      return validateCandidates(discovery.systemd.env, {
+        runtimeDir: callerRuntimeDir,
+        x11SocketDir,
+        uid,
+        session: discovery.loginctl.session,
+      });
+    }
+
+    if (discovery.systemd.status === 'failed') {
+      return {};
+    }
+
+    // Non-systemd Linux fallback: only when systemd itself is unavailable and logind
+    // did not report none, ambiguous, or incomplete sessions.
+    if (
+      discovery.loginctl.status === 'none' ||
+      discovery.loginctl.status === 'ambiguous' ||
+      discovery.loginctl.status === 'incomplete'
+    ) {
+      return {};
+    }
+    if (isSshRemoteEnvironment(baseEnv)) {
+      return {};
+    }
+    return validateCandidates(extractAllowlistedFromEnv(baseEnv), {
+      runtimeDir: callerRuntimeDir,
+      x11SocketDir,
+      uid,
+      session: discovery.loginctl.status === 'single' ? discovery.loginctl.session : null,
+    });
   };
 
   return async (
@@ -726,7 +815,8 @@ export function createGraphicalSessionEnvResolver(
       return stripped;
     }
 
-    const resolved = await lookupHostGraphicalEnv(baseEnv);
+    const discovery = await discoverHostGraphicalSession();
+    const resolved = resolveCallerGraphicalEnv(baseEnv, discovery);
     return {
       ...stripped,
       ...resolved,
