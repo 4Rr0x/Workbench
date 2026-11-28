@@ -356,18 +356,35 @@ QR 코드에는 휴대폰의 SSH 개인 키가 들어 있습니다. 컴퓨터는
 
 ## 소스에서 실행
 
-앱을 개발하거나, 전역으로 아무것도 설치하고 싶지 않다면:
+앱을 개발하거나 Linux에서 systemd 서비스로 설치하려면:
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # 핫 리로드 사용
+pnpm install --frozen-lockfile
+make build     # 서버, PTY 슈퍼바이저, 웹 번들 빌드
+make dev       # 개발 서버 시작
 ```
 
+Linux(Ubuntu/Debian)에서는 루트 `Makefile`이 공식 설치 스크립트와 `anvi-bench`로 직접 연결됩니다:
+
 ```bash
-pnpm build     # 인터페이스를 한 번 빌드
-pnpm start     # 빌드된 인터페이스 제공
+make install          # CLI, 초기 릴리스, systemd 사용자 유닛 설치
+make install-desktop  # 데스크톱 런타임(.deb) 빌드 및 설치
+make start            # 서비스 시작 또는 준비 상태 확인
+make desktop          # 데스크톱 앱 실행
 ```
+
+설치 후에는 `make` 없이 어느 디렉터리에서든 `anvi-bench`(별칭: `workbench`)를 사용할 수 있습니다:
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # anvi-bench update --no-restart와 동일 (재시작 없이 스테이징)
+make upgrade          # anvi-bench update --restart와 동일 (스테이징 후 안전하게 활성화)
+make verify           # 로컬 Tier-1 검증 (개인정보, 문서, 타입, 검사, 단위, 스테이징 테스트)
+```
+
+`make verify`는 로컬 Tier-1 검사만 실행하며 전체 크로스 플랫폼 CI를 대체하지 않습니다.
 
 **Windows에서 클릭 한 번으로 시작하기:** `pnpm package`를 실행하면 인터페이스를 빌드하고 루트에 **`Anvilary Workbench.cmd`** 파일을 남깁니다. 이 파일을 더블클릭하면 빠진 것을 설치하고, 필요하면 빌드한 뒤 브라우저를 엽니다. 실행하기 전에 읽어 볼 수 있는 20줄짜리 텍스트 파일입니다.
 

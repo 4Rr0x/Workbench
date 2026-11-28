@@ -88,10 +88,13 @@ Working on the repository needs **Node 22.13 or later** (pnpm requires it, and
 the checks use `node:sqlite`), even though the published app runs on Node 20.
 
 ```bash
-pnpm typecheck   # all three packages
-pnpm check       # checks for the JSONL follower, the git parsing and the path guard
-pnpm build       # the interface must build for production
+make typecheck   # pnpm typecheck across all packages
+make check       # checks for the JSONL follower, git parsing, i18n, and path guard
+make build       # build production server, supervisor, and web bundles
+make verify      # local Tier-1 check: privacy gate, doc links, typecheck, check, unit suites, shell staging tests
 ```
+
+`make verify` runs the fast local Tier-1 checks only and is not equivalent to the full multi-platform CI matrix (Windows/macOS smoke, Electron E2E, or Android).
 
 `pnpm check` isn't a formality. It covers what breaks silently:
 

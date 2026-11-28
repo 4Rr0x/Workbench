@@ -17,7 +17,9 @@
 anvi-bench {start|stop|restart|rollback|status|logs [--follow]|url|open [browser]|update [--no-restart|--restart]|desktop|migrate ...|help}
 ```
 
-All subcommands work from any directory.
+All subcommands work from any directory. When working inside a repository checkout, the root `Makefile` delegates the same operations (`make start`, `make stop`, `make restart`, `make update`, `make upgrade`, `make status`, `make logs`, `make logs-follow`, `make rollback`, `make desktop`, `make open`) directly to `anvi-bench` (`make update` maps to `anvi-bench update --no-restart`, and `make upgrade` maps to `anvi-bench update --restart` without passing `--force`).
+
+Human-readable CLI and Makefile headings use the `[Anvilary]` prefix and brand colors only on interactive terminals when `NO_COLOR` and `CI` are unset and `TERM` is not `dumb`. Non-TTY output, redirected streams, `url`, `logs`, and readiness checks stay free of ANSI escapes and never print authentication tokens.
 
 | Subcommand | Behavior |
 |---|---|

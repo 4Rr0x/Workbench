@@ -21,6 +21,8 @@ Use the repository pins: `corepack pnpm install --frozen-lockfile`. No global pn
 
 ## Installer modes
 
+From the repository root, `make install` runs `--service` (Linux with systemd user services) and `make install-desktop` runs `--desktop` (Ubuntu/Debian with `dpkg` and `apt-get`, using `sudo`):
+
 ```sh
 sh scripts/workbench/install.sh --commands-only      # CLI and helpers only
 sh scripts/workbench/install.sh --service            # also render the user units (refuses to overwrite an existing unit)
@@ -28,6 +30,8 @@ sh scripts/workbench/install.sh --desktop            # install the pinned Electr
 sh scripts/workbench/install.sh --desktop-assets     # desktop entry and icons
 sh scripts/workbench/install.sh --integrate-desktop  # desktop assets and enable both units at login
 ```
+
+Unsupported platforms fail explicitly without modifying state. Installed obsolete `maw` and `anvil-bench` shims are removed only after verifying regular-file status, filesystem UID ownership, and exact Workbench shim contents.
 
 ## First installation
 

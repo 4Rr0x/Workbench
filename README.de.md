@@ -679,19 +679,35 @@ Meldung anders, ist es die Fehlermeldung von git selbst, Wort für Wort.
 
 ## Aus dem Quellcode
 
-Um an der App zu arbeiten, oder wenn Sie lieber nichts global installieren
-möchten:
+Um an der App zu arbeiten, den Dienst unter Linux zu installieren oder wenn Sie nichts global installieren möchten:
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # mit Hot Reload
+pnpm install --frozen-lockfile
+make build     # baut Server-, Supervisor- und Web-Bundles
+make dev       # Entwicklungsserver starten
 ```
 
+Unter Linux (Ubuntu/Debian) delegiert das `Makefile` im Stammverzeichnis direkt an den Installer und `anvi-bench`:
+
 ```bash
-pnpm build     # baut die Oberfläche einmal
-pnpm start     # liefert die gebaute Oberfläche aus
+make install          # installiert CLI, erste Version und systemd-Dienste
+make install-desktop  # baut und installiert das Desktop-Paket (.deb)
+make start            # startet oder prüft den überwachten Dienst
+make desktop          # öffnet die Desktop-Anwendung
 ```
+
+Nach der Installation funktioniert `anvi-bench` (samt Alias `workbench`) in jedem Verzeichnis ohne `make`:
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # entspricht anvi-bench update --no-restart (nur Staging ohne Neustart)
+make upgrade          # entspricht anvi-bench update --restart (Staging und sichere Aktivierung)
+make verify           # führt lokale Tier-1-Prüfungen aus (Privacy, Docs, Typen, Checks, Unit- und Staging-Tests)
+```
+
+`make verify` führt nur die lokalen Tier-1-Prüfungen aus und ersetzt nicht die vollständige plattformübergreifende CI-Matrix.
 
 **Start mit einem Klick unter Windows:** `pnpm package` baut die Oberfläche und
 legt eine **`Anvilary Workbench.cmd`** im Stammverzeichnis ab. Ein Doppelklick

@@ -682,19 +682,35 @@ différent, c'est l'erreur de git elle-même, mot pour mot.
 
 ## Depuis le code source
 
-Pour travailler sur l'application, ou si vous préférez ne rien installer
-globalement :
+Pour travailler sur l'application, installer le service sous Linux ou si vous préférez ne rien installer globalement :
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # avec rechargement à chaud
+pnpm install --frozen-lockfile
+make build     # compile serveur, superviseur et interface
+make dev       # serveur de développement
 ```
 
+Sous Linux (Ubuntu/Debian), le `Makefile` à la racine délègue directement à l'installateur et à `anvi-bench` :
+
 ```bash
-pnpm build     # compile l'interface une fois
-pnpm start     # sert l'interface compilée
+make install          # installe la CLI, la version initiale et les unités systemd
+make install-desktop  # construit et installe le paquet desktop (.deb)
+make start            # démarre ou vérifie le service supervisé
+make desktop          # lance l'application desktop
 ```
+
+Une fois installé, `anvi-bench` (et son alias `workbench`) fonctionne depuis n'importe quel répertoire sans `make` :
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # équivalent à anvi-bench update --no-restart (prépare sans redémarrer)
+make upgrade          # équivalent à anvi-bench update --restart (prépare et active avec rollback)
+make verify           # exécute les vérifications locales Tier-1 (confidentialité, docs, types, checks, unitaires, staging)
+```
+
+`make verify` couvre uniquement les vérifications locales Tier-1 et ne remplace pas la matrice CI multi-plateforme complète.
 
 **Démarrage en un clic sous Windows :** `pnpm package` compile l'interface et
 laisse un **`Anvilary Workbench.cmd`** à la racine. Double-cliquez dessus : il

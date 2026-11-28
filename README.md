@@ -125,30 +125,40 @@ For daily local workstation use on Ubuntu/Debian with persistent `workbench-ptyd
 
 For a legacy installation that already has data or services, use the [identity migration](docs/architecture/identity-migration.md) before installing the canonical services.
 
+From the repository checkout, the root `Makefile` delegates directly to the canonical installer and CLI:
+
 ```bash
 # 1. Install dependencies and build
 pnpm install --frozen-lockfile
-pnpm build
+make build
 
 # 2. Install the launcher scripts, initial isolated release, and systemd user units
-sh scripts/workbench/install.sh --service
+make install
 
 # 3. Build and install the sandboxed Electron desktop runtime package (.deb) and desktop icons
-sh scripts/workbench/install.sh --desktop
+make install-desktop
 
 # 4. Start the supervised local service and launch Workbench desktop
+make start
+make desktop
+```
+
+After installation, `anvi-bench` (and its `workbench` alias) works from any directory without needing the repository checkout or `make`:
+
+```bash
 anvi-bench start
 anvi-bench desktop
 ```
 
-`workbench` is available as an alias of `anvi-bench`. Obsolete `maw` and `anvil-bench` shims are cleaned up during installation and updates.
+The `Makefile` is a repository-level convenience interface around the same scripts; obsolete `maw` and `anvil-bench` shims are cleaned up during installation and updates after verifying file ownership.
 
-Routine updates stage into an isolated release directory without interrupting running terminals:
+Routine updates distinguish between staging and live activation:
 
 ```bash
-anvi-bench update --no-restart   # Stage the latest release
-anvi-bench restart               # Activate safely while preserving workbench-ptyd.service
-anvi-bench status                # Inspect service health and release pointers
+make update                      # Equivalent to: anvi-bench update --no-restart (stages without restarting)
+make upgrade                     # Equivalent to: anvi-bench update --restart (stages and activates safely)
+anvi-bench restart               # Activate a previously staged release while preserving workbench-ptyd.service
+anvi-bench status                # Inspect service health, release pointers, and live terminal count
 ```
 
 ---
@@ -182,19 +192,22 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting and security boundari
 
 ```bash
 # Typecheck all workspace packages
-pnpm typecheck
+make typecheck                   # pnpm typecheck
 
 # Run static, i18n, parser, and path-guard checks
-env -u WORKBENCH_UNSAFE_LOCAL_NO_AUTH pnpm check
+make check                       # env -u WORKBENCH_UNSAFE_LOCAL_NO_AUTH pnpm check
 
 # Run unit tests across shared, desktop, server, and web packages
-pnpm test:unit
+make test-unit                   # pnpm test:unit
 
-# Build production server and web bundles
-pnpm build
+# Build production server, supervisor, and web bundles
+make build                       # pnpm build
+
+# Run local Tier-1 verification (privacy gate, doc links, typecheck, check, unit suites, shell staging tests)
+make verify
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/operations/ci-and-release.md](docs/operations/ci-and-release.md) for integration, security, and Electron E2E test commands.
+`make verify` covers the local Tier-1 static, documentation, unit, and shell staging checks only; it is not equivalent to the full multi-platform CI matrix (Windows/macOS smoke, Electron E2E, or Android). See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/operations/ci-and-release.md](docs/operations/ci-and-release.md) for integration, security, and Electron E2E test commands.
 
 ---
 

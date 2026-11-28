@@ -356,18 +356,35 @@ QR コードには、スマートフォン用の SSH 秘密鍵が入っていま
 
 ## ソースから実行する
 
-アプリの開発をする場合や、何もグローバルにインストールしたくない場合：
+アプリの開発をする場合や、Linux でサービスとして導入する場合：
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # ホットリロードあり
+pnpm install --frozen-lockfile
+make build     # サーバー、PTY スーパーバイザー、Web バンドルをビルド
+make dev       # 開発サーバーを起動
 ```
 
+Linux (Ubuntu/Debian) では、ルートの `Makefile` から公式インストーラーと `anvi-bench` を直接呼び出せます：
+
 ```bash
-pnpm build     # インターフェースを一度ビルドする
-pnpm start     # ビルド済みのインターフェースを配信する
+make install          # CLI、初期リリース、systemd ユーザーユニットを導入
+make install-desktop  # デスクトップランタイム (.deb) をビルドして導入
+make start            # サービスを起動または検証
+make desktop          # デスクトップアプリを起動
 ```
+
+導入後は `make` なしでどのディレクトリからでも `anvi-bench`（エイリアス: `workbench`）を利用できます：
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # anvi-bench update --no-restart と同等（再起動せずステージング）
+make upgrade          # anvi-bench update --restart と同等（ステージング後に安全に有効化）
+make verify           # ローカル Tier-1 検証（プライバシー、ドキュメント、型、チェック、単体、ステージング）
+```
+
+`make verify` はローカル Tier-1 検証のみを実行するものであり、クロスプラットフォーム CI 全体と同等ではありません。
 
 **Windows でワンクリック起動**：`pnpm package` でインターフェースをビルドすると、ルートに **`Anvilary Workbench.cmd`** ができます。これをダブルクリックすると、足りないものをインストールし、必要ならビルドして、ブラウザーを開きます。20 行のテキストファイルなので、実行する前に中身を読めます。
 

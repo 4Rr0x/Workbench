@@ -656,19 +656,35 @@ OpenCode.
 
 ## Запуск из исходного кода
 
-Чтобы работать над приложением или если вы не хотите ничего устанавливать
-глобально:
+Чтобы разрабатывать приложение, установить службу в Linux или запускать из репозитория:
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # с горячей перезагрузкой
+pnpm install --frozen-lockfile
+make build     # сборка сервера, PTY-супервизора и веб-интерфейса
+make dev       # запуск сервера разработки
 ```
 
+В Linux (Ubuntu/Debian) корневой `Makefile` напрямую делегирует команды официальному установщику и `anvi-bench`:
+
 ```bash
-pnpm build     # собирает интерфейс один раз
-pnpm start     # раздаёт собранный интерфейс
+make install          # установка CLI, начального релиза и systemd-юнитов
+make install-desktop  # сборка и установка desktop-пакета (.deb)
+make start            # запуск и проверка службы
+make desktop          # запуск desktop-приложения
 ```
+
+После установки `anvi-bench` (и псевдоним `workbench`) работает из любого каталога без `make`:
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # эквивалент anvi-bench update --no-restart (подготовка без перезапуска)
+make upgrade          # эквивалент anvi-bench update --restart (подготовка и безопасная активация)
+make verify           # локальная проверка Tier-1 (privacy-gate, ссылки в docs, типы, check, unit и staging)
+```
+
+`make verify` выполняет только локальные проверки Tier-1 и не заменяет полную кроссплатформенную матрицу CI.
 
 **Запуск в один щелчок в Windows:** `pnpm package` собирает интерфейс и кладёт
 в корень файл **`Anvilary Workbench.cmd`**. Запустите его двойным щелчком: он

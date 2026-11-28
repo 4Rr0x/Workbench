@@ -356,18 +356,35 @@ restrict,port-forwarding,permitopen="127.0.0.1:24837",command="exit" ssh-ed25519
 
 ## 从源码运行
 
-如果要参与开发，或者不想全局安装任何东西：
+如果要参与开发、在 Linux 上安装系统服务，或者不想全局安装任何东西：
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # 支持热重载
+pnpm install --frozen-lockfile
+make build     # 构建服务端、守护进程与前端包
+make dev       # 启动开发服务器
 ```
 
+在 Linux (Ubuntu/Debian) 上，仓库根目录的 `Makefile` 会直接调用官方安装脚本与 `anvi-bench`：
+
 ```bash
-pnpm build     # 构建一次界面
-pnpm start     # 提供构建好的界面
+make install          # 安装 CLI、初始版本与 systemd 用户服务
+make install-desktop  # 构建并安装桌面运行时包 (.deb)
+make start            # 启动或校验后台服务
+make desktop          # 启动桌面应用
 ```
+
+安装完成后，`anvi-bench`（以及别名 `workbench`）可在任意目录中运行，无需 `make`：
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # 等同于 anvi-bench update --no-restart（仅预备新版本，不重启）
+make upgrade          # 等同于 anvi-bench update --restart（预备并安全切换激活）
+make verify           # 运行本地 Tier-1 检查（隐私门禁、文档链接、类型检查、脚本检查、单元测试、staging 测试）
+```
+
+`make verify` 仅覆盖本地 Tier-1 验证，不等同于完整的跨平台 CI 测试矩阵。
 
 **在 Windows 上一键启动**：`pnpm package` 会构建界面，并在根目录生成一个 **`Anvilary Workbench.cmd`**。双击它：它会安装缺少的东西，需要时进行构建，然后打开浏览器。它是一个二十行的文本文件，运行前可以先读一读。
 

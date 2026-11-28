@@ -634,18 +634,35 @@ próprio erro do git, palavra por palavra.
 
 ## A partir do código-fonte
 
-Para trabalhar no app, ou se você prefere não instalar nada globalmente:
+Para trabalhar no app, instalar o serviço no Linux ou se preferir não instalar nada globalmente:
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # com hot reload
+pnpm install --frozen-lockfile
+make build     # compila servidor, supervisor e interface
+make dev       # servidor de desenvolvimento
 ```
 
+No Linux (Ubuntu/Debian), o `Makefile` na raiz delega diretamente para o instalador e para `anvi-bench`:
+
 ```bash
-pnpm build     # compila a interface uma vez
-pnpm start     # serve a interface compilada
+make install          # instala a CLI, a release inicial e as unidades systemd
+make install-desktop  # gera e instala o pacote desktop (.deb)
+make start            # inicia ou verifica o serviço supervisionado
+make desktop          # abre o aplicativo desktop
 ```
+
+Após a instalação, `anvi-bench` (e seu alias `workbench`) funciona de qualquer diretório sem precisar do `make`:
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # equivale a anvi-bench update --no-restart (prepara sem reiniciar)
+make upgrade          # equivale a anvi-bench update --restart (prepara e ativa com rollback)
+make verify           # executa verificações locais Tier-1 (privacidade, docs, tipos, checks, unitários e staging)
+```
+
+`make verify` cobre apenas as verificações locais Tier-1 (não equivale à matriz multiplataforma completa do CI).
 
 **Início com um clique no Windows:** `pnpm package` compila a interface e deixa
 um **`Anvilary Workbench.cmd`** na raiz. Dê dois cliques nele: ele instala o que

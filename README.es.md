@@ -642,18 +642,35 @@ es el error de git tal cual, palabra por palabra.
 
 ## Desde el código fuente
 
-Para trabajar en la app, o si prefieres no instalar nada de forma global:
+Para trabajar en la app, instalar el servicio en Linux o si prefieres no instalar nada de forma global:
 
 ```bash
 corepack enable pnpm
-pnpm install
-pnpm dev       # con recarga en caliente
+pnpm install --frozen-lockfile
+make build     # compila servidor, supervisor e interfaz
+make dev       # servidor de desarrollo
 ```
 
+En Linux (Ubuntu/Debian), el `Makefile` en la raíz delega directamente en el instalador y en `anvi-bench`:
+
 ```bash
-pnpm build     # compila la interfaz una vez
-pnpm start     # sirve la interfaz compilada
+make install          # instala CLI, release inicial y unidades systemd
+make install-desktop  # construye e instala el runtime de escritorio (.deb)
+make start            # inicia o verifica el servicio supervisado
+make desktop          # abre la aplicación de escritorio
 ```
+
+Tras instalar, `anvi-bench` (y su alias `workbench`) funciona desde cualquier directorio sin usar `make`:
+
+```bash
+anvi-bench start
+anvi-bench desktop
+make update           # equivale a anvi-bench update --no-restart (prepara sin reiniciar)
+make upgrade          # equivale a anvi-bench update --restart (prepara y activa con rollback)
+make verify           # ejecuta comprobaciones locales Tier-1 (privacidad, docs, tipos, checks, unitarias y staging)
+```
+
+`make verify` ejecuta únicamente la verificación local Tier-1 (no sustituye a la matriz multiplataforma completa de CI).
 
 **Arranque con un clic en Windows:** `pnpm package` compila la interfaz y deja
 un **`Anvilary Workbench.cmd`** en la raíz. Ábrelo con doble clic: instala lo que

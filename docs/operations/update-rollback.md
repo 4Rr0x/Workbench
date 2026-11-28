@@ -28,8 +28,8 @@ Consequences:
 
 ```sh
 anvi-bench update                 # stage the approved channel, prompt to activate in a terminal
-anvi-bench update --no-restart    # stage only
-anvi-bench update --restart       # stage and activate
+anvi-bench update --no-restart    # stage only (Makefile convenience: make update)
+anvi-bench update --restart       # stage and activate safely (Makefile convenience: make upgrade)
 anvi-bench update --ref origin/feature/x --allow-unapproved-ref   # explicit, confirmed, recorded as "unapproved"
 ```
 
