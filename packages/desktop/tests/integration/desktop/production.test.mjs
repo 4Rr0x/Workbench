@@ -136,12 +136,17 @@ test('commands installation preserves existing user state and is repeatable', as
   assert.equal(await readFile(path.join(dir,'lib/desktop-runtime-version'),'utf8'),'45.2.0');
   assert.match(await readFile(path.join(dir,'lib/desktop-launch.mjs'),'utf8'),/readyService/);
   await writeFile(path.join(dir,'lib/desktop-runtime-version'),'44.0.0');
+  // Ownership-verified cleanup: Workbench-owned obsolete shims are removed, arbitrary user scripts are kept.
+  await writeFile(path.join(dir,'bin/anvil-bench'),'#!/bin/sh\nWORKBENCH_CLI_NAME=anvil-bench exec "$(dirname -- "$0")/anvi-bench" "$@"\n',{mode:0o755});
+  await writeFile(path.join(dir,'bin/maw'),'#!/bin/sh\necho custom-user-command\n',{mode:0o755});
   await exec('/bin/sh',[path.join(root,'scripts/workbench/install.sh'),'--commands-only'],{env});
   assert.equal(await readFile(path.join(dir,'lib/desktop-runtime-version'),'utf8'),'44.0.0');
-  const anvilHelp = await exec(path.join(dir,'bin/anvil-bench'), ['help'], { env });
-  assert.match(anvilHelp.stdout, /^Usage: anvil-bench /);
-  const mawHelp = await exec(path.join(dir,'bin/maw'), ['help'], { env });
-  assert.match(mawHelp.stdout, /^Usage: maw /);
+  const anviHelp = await exec(path.join(dir,'bin/anvi-bench'), ['help'], { env });
+  assert.match(anviHelp.stdout, /^Usage: anvi-bench /);
+  const workbenchHelp = await exec(path.join(dir,'bin/workbench'), ['help'], { env });
+  assert.match(workbenchHelp.stdout, /^Usage: workbench /);
+  assert.equal(existsSync(path.join(dir,'bin/anvil-bench')), false, 'Workbench-owned anvil-bench shim must be removed');
+  assert.equal(await readFile(path.join(dir,'bin/maw'),'utf8'), '#!/bin/sh\necho custom-user-command\n', 'Arbitrary user command named maw must be preserved');
 });
 
 test('desktop installer creates a graphical entry without service activation (apt fixture)', async t => {

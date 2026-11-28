@@ -1,15 +1,15 @@
 #!/bin/sh
-# Install the maw launcher scripts and, with --service, the systemd user units plus an initial release.
+# Install the Workbench launcher scripts and, with --service, the systemd user units plus an initial release.
 #
 # The service never runs from the developer checkout: --service builds the first release with the same
-# isolated staging as `maw update` (update.sh --initial) and points `current` at it.
+# isolated staging as `anvi-bench update` (update.sh --initial) and points `current` at it.
 #
 # Two systemd units are installed:
 #   workbench.service      - main backend (bundled ESM dist/index.mjs)
 #   workbench-ptyd.service - persistent PTY supervisor (independent cgroup, independent RuntimeDirectory)
 #
 # The supervisor's RuntimeDirectory (workbench-ptyd by default) is separate from workbench.service's RuntimeDirectory
-# (maw by default).  Restarting workbench.service does NOT clean the supervisor's runtime directory, so the
+# (workbench by default).  Restarting workbench.service does NOT clean the supervisor's runtime directory, so the
 # supervisor socket survives backend restarts.
 set -eu
 
@@ -106,10 +106,11 @@ install -m 644 "$script_dir/workbench.service" "$lib_dir/workbench.service"
 install -m 644 "$script_dir/pty-host/workbench-ptyd.service" "$lib_dir/workbench-ptyd.service"
 install -d -m 755 "$lib_dir/pty-host"
 install -m 644 "$script_dir/pty-host/workbench-ptyd.service" "$lib_dir/pty-host/workbench-ptyd.service"
-for cli in anvi-bench maw anvil-bench workbench; do
+for cli in anvi-bench workbench; do
   install -m 755 "$script_dir/$cli" "$lib_dir/$cli"
   install -m 755 "$script_dir/$cli" "$bin_dir/$cli"
 done
+wb_cleanup_obsolete_launchers "$lib_dir" "$bin_dir"
 printf '1\n' > "$lib_dir/desktop-launcher-api"
 printf '2\n' > "$lib_dir/activation-helper-api.tmp"
 mv -f "$lib_dir/activation-helper-api.tmp" "$lib_dir/activation-helper-api"
@@ -134,7 +135,7 @@ if [ "$mode" = --service ]; then
     esac
   fi
   if [ ! -L "$state_dir/current" ] && [ ! -e "$state_dir/current" ]; then
-    printf '%s\n' 'Building the initial isolated release (same pipeline as maw update)...'
+    printf '%s\n' 'Building the initial isolated release (same pipeline as anvi-bench update)...'
     _initial_headless="${WORKBENCH_HEADLESS:-}"
     if [ -z "$_initial_headless" ]; then
       if [ -z "${desktop_target_version:-}" ] || [ ! -x "/opt/workbench-electron/$desktop_target_version/electron" ]; then
@@ -165,7 +166,7 @@ if [ "$mode" = --service ]; then
   # shellcheck source=scripts/workbench/lib.sh
   . "$script_dir/lib.sh"
   wb_sctl daemon-reload
-  printf '%s\n' 'Service installed but not enabled or started. Start and verify it with: anvi-bench start (or legacy: maw start)'
+  printf '%s\n' 'Service installed but not enabled or started. Start and verify it with: anvi-bench start'
 fi
 
 if [ "$mode" = --desktop ]; then

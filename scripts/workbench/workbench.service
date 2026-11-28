@@ -32,7 +32,7 @@ TimeoutStopSec=20
 KillMode=control-group
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=maw
+SyslogIdentifier=workbench
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
 

@@ -503,7 +503,7 @@ export function otherUrl(value, maxLength = 2048, options = {}) {
 
 export function serviceUrl(value) {
   const url = new URL(value);
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.pathname !== '/' || url.username || url.password || url.hash) throw new Error('WORKBENCH_DESKTOP_URL must be the local MAW http://127.0.0.1:PORT/ URL');
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.pathname !== '/' || url.username || url.password || url.hash) throw new Error('WORKBENCH_DESKTOP_URL must be the local Workbench http://127.0.0.1:PORT/ URL');
   return url;
 }
 

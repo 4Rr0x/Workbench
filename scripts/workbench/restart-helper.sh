@@ -274,6 +274,7 @@ if start_and_verify "$target"; then
       wb_set_pointer healthy "$target"
     fi
     wb_refresh_desktop_assets_if_enabled "$target" || true
+    wb_cleanup_obsolete_launchers "$self_dir" "${WORKBENCH_BIN_DIR:-$HOME/.local/bin}" || true
   fi
   wb_log activation-success release "$target_name" managed "$managed"
   printf '%s\n' "Workbench service $unit is healthy on release $target_name."

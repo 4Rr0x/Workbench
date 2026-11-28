@@ -17,7 +17,7 @@ restart_helper="${WORKBENCH_RESTART_HELPER:-$script_dir/restart-helper.sh}"
 
 cli_name="${WORKBENCH_CLI_NAME:-$(basename -- "$0")}"
 case "$cli_name" in
-  anvi-bench|anvil-bench|workbench|maw) ;;
+  anvi-bench|workbench) ;;
   *) cli_name="anvi-bench" ;;
 esac
 
@@ -25,7 +25,7 @@ usage() { printf '%s\n' "Usage: $cli_name {desktop|start [--force]|stop|restart 
 
 # True when this command runs inside the Workbench service (its PTYs inherit the unit's cgroup), or descends
 # from the service's main process (e.g. a PTY moved into another scope). Exact cgroup path component.
-is_inside_maw() {
+is_inside_workbench() {
   cgroup_file="${WORKBENCH_CGROUP_FILE:-/proc/self/cgroup}"
   if [ -r "$cgroup_file" ] && awk -F: -v u="$unit" '
       { n = split($3, parts, "/"); for (i = 1; i <= n; i++) if (parts[i] == u) found = 1 }
@@ -47,7 +47,7 @@ is_inside_maw() {
 run_activation() {   # extra helper args...
   printf '%s\n' 'Warning: Active server-owned live PTYs will terminate. Original PTY will not survive.' >&2
   printf '%s\n' 'Metadata and native history remain. Eligible verified native conversations use replacement PTYs during recovery.' >&2
-  if is_inside_maw; then
+  if is_inside_workbench; then
     if wb_restart_locked; then
       printf '%s\n' 'A restart is already in progress or scheduled. Duplicate restart avoided.' >&2
       exit 1

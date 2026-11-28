@@ -7,7 +7,7 @@ set -eu
 repo_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 script_dir="$repo_dir/scripts/workbench"
 guard="$script_dir/activate-guard.sh"
-anvil_bin="$script_dir/anvil-bench"
+anvi_bin="$script_dir/anvi-bench"
 
 pass=0
 fail=0
@@ -147,7 +147,7 @@ make_mock_systemctl "$td/bin" 0 "active" "loaded" "/user.slice/workbench.service
 # Safe processes only: Workbench server, ping, pipewire, bash
 mkdir -p "$td/proc/2001" "$td/proc/2002" "$td/proc/2003" "$td/proc/2004"
 printf 'node\n' > "$td/proc/2001/comm"
-printf '/usr/bin/node\0/opt/maw/packages/server/dist/index.mjs\0--prod\0' > "$td/proc/2001/cmdline"
+printf '/usr/bin/node\0/opt/workbench/packages/server/dist/index.mjs\0--prod\0' > "$td/proc/2001/cmdline"
 printf 'ping\n' > "$td/proc/2002/comm"
 printf 'pipewire\n' > "$td/proc/2003/comm"
 printf 'bash\n' > "$td/proc/2004/comm"
@@ -179,7 +179,7 @@ EOF
 chmod 755 "$td/mock-helper.sh"
 if ! env PATH="$td/bin:/usr/bin:/bin" HOME="$td" WORKBENCH_STATE_DIR="$td/state" WORKBENCH_RUNTIME_DIR="$td/runtime" \
     WORKBENCH_CGROUP_FILE="$td/no-cgroup" WORKBENCH_RESTART_HELPER="$td/mock-helper.sh" WORKBENCH_HELPER_ARGS_FILE="$td/args" \
-    /bin/sh "$anvil_bin" start --force >/dev/null 2>&1; then
+    /bin/sh "$anvi_bin" start --force >/dev/null 2>&1; then
   fail "anvi-bench start --force failed"
 else
   got_args=$(cat "$td/args")
@@ -188,7 +188,7 @@ else
       set +e
       env PATH="$td/bin:/usr/bin:/bin" HOME="$td" WORKBENCH_STATE_DIR="$td/state" WORKBENCH_RUNTIME_DIR="$td/runtime" \
         WORKBENCH_CGROUP_FILE="$td/no-cgroup" WORKBENCH_RESTART_HELPER="$td/mock-helper.sh" \
-        /bin/sh "$anvil_bin" start --unknown >/dev/null 2>&1
+        /bin/sh "$anvi_bin" start --unknown >/dev/null 2>&1
       bad_rc=$?
       set -e
       if [ "$bad_rc" -eq 2 ]; then

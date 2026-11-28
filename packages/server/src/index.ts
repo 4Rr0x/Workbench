@@ -491,7 +491,7 @@ async function main(): Promise<void> {
   const url = noAuth
     ? `http://${LOOPBACK_HOST}:${port}/`
     : `http://${LOOPBACK_HOST}:${port}/?${TOKEN_QUERY_PARAM}=${token}`;
-  void agencyRuntime.recoverActive(workspace => agencyWorkspaceStore.listProjects().some(project => project.id === workspace.projectId && project.status !== 'archived'), nativeRecoveryCapacity).catch(error => console.error('[maw] recovery stopped:', String(error)));
+  void agencyRuntime.recoverActive(workspace => agencyWorkspaceStore.listProjects().some(project => project.id === workspace.projectId && project.status !== 'archived'), nativeRecoveryCapacity).catch(error => console.error('[workbench] recovery stopped:', String(error)));
   const remoteStatus = remote.status();
   describeStartup(
     isProduction,

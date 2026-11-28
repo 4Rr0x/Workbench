@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Production ESM Server Bundler for MAW.
+ * Production ESM Server Bundler for Anvilary Workbench.
  *
  * Compiles packages/server/src/index.ts into a standalone, prebuilt ESM artifact
  * at packages/server/dist/index.mjs.

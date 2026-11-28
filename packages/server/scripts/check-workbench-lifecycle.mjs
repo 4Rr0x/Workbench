@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const temp = await mkdtemp(path.join(tmpdir(), 'maw-lifecycle-'));
-const unit = 'maw-isolated-' + process.pid;
+const temp = await mkdtemp(path.join(tmpdir(), 'workbench-lifecycle-'));
+const unit = 'workbench-isolated-' + process.pid;
 const pause = () => new Promise(resolve => setTimeout(resolve, 100));
 const runtime = path.join(temp, 'runtime');
 const home = path.join(temp, 'home');
@@ -25,9 +25,10 @@ try {
  const logfile = path.join(temp, 'wrapper-calls');
  await writeFile(path.join(mockbin, 'systemctl'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WORKBENCH_TEST_LOG"\n', { mode: 0o700 });
  for (const action of ['start','start','stop','stop','restart','help']) {
-   execFileSync(path.join(repo, 'scripts/workbench/maw'), [action], { cwd: '/', env: { ...env, PATH: mockbin + ':' + env.PATH, WORKBENCH_TEST_LOG: logfile }, stdio: 'pipe' });
+   execFileSync(path.join(repo, 'scripts/workbench/anvi-bench'), [action], { cwd: '/', env: { ...env, PATH: mockbin + ':' + env.PATH, WORKBENCH_TEST_LOG: logfile }, stdio: 'pipe' });
  }
  assert.equal((await readFile(logfile, 'utf8')).trim().split('\n').length, 5);
+ execFileSync(path.join(repo, 'scripts/workbench/workbench'), ['help'], { cwd: '/', env: { ...env, PATH: mockbin + ':' + env.PATH, WORKBENCH_TEST_LOG: logfile }, stdio: 'pipe' });
  console.log('PASS wrapper arbitrary cwd and repeated lifecycle commands');
  execFileSync('systemd-analyze', ['--user', 'verify', path.join(repo, 'scripts/workbench/workbench.service')], { stdio: 'pipe' });
  const nodeArgs = ['--import', path.join(repo, 'packages/server/node_modules/tsx/dist/loader.mjs'), path.join(repo, 'packages/server/src/index.ts'), '--prod'];

@@ -200,7 +200,7 @@ export const WorkspaceView = memo(function WorkspaceView({
     saveTimer.current = null;
     const currentOpen = openTabIdsRef.current;
     const currentLayout = reconcileLayout(layoutRef.current, workspace.id, currentOpen, defaultSelectedRef.current);
-    void persistence.current?.(workspace.id, currentLayout).catch(reason => console.warn('[maw-layout] save failed:', reason));
+    void persistence.current?.(workspace.id, currentLayout).catch(reason => console.warn('[workbench-layout] save failed:', reason));
   }, [workspace.id]);
 
   const serverSelectedId = selectedWorkspaceTab(tabs)?.id;

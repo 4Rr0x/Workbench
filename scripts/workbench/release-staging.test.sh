@@ -496,10 +496,11 @@ begin "23. workbench.service boots dist/index.mjs --prod and sets WORKBENCH_PERS
 rendered_maw_unit=$(sh "$script_dir/render-unit.sh")
 if printf '%s\n' "$rendered_maw_unit" | grep -Eq '^ExecStart=.*/packages/server/dist/index\.mjs --prod$' &&
    ! printf '%s\n' "$rendered_maw_unit" | grep -Fq 'tsx/dist/loader.mjs' &&
-   printf '%s\n' "$rendered_maw_unit" | grep -Fq 'Environment=WORKBENCH_PERSISTENT_PTY=1'; then
+   printf '%s\n' "$rendered_maw_unit" | grep -Fq 'Environment=WORKBENCH_PERSISTENT_PTY=1' &&
+   printf '%s\n' "$rendered_maw_unit" | grep -Fq 'SyslogIdentifier=workbench'; then
   ok
 else
-  fail "workbench.service must boot dist/index.mjs --prod without tsx and set WORKBENCH_PERSISTENT_PTY=1"
+  fail "workbench.service must boot dist/index.mjs --prod without tsx, set WORKBENCH_PERSISTENT_PTY=1, and set SyslogIdentifier=workbench"
 fi
 
 # ---- Test 24: check-desktop-build.mjs supports headless mode while enforcing desktop gate by default ----
@@ -517,6 +518,22 @@ if (cd "$td" && WORKBENCH_LIB_DIR="$td/lib" WORKBENCH_HEADLESS=1 "$node_bin" "$s
   fi
 else
   fail "check-desktop-build.mjs should succeed when WORKBENCH_HEADLESS=1 and activation helper is bootstrapped"
+fi
+
+# ---- Test 25: wb_cleanup_obsolete_launchers removes only verified Workbench shims ----
+begin "25. wb_cleanup_obsolete_launchers removes verified Workbench shims and preserves user commands"
+td=$(make_test_dir)
+mkdir -p "$td/bin" "$td/lib" "$td/other"
+printf '#!/bin/sh\nWORKBENCH_CLI_NAME=maw exec "$(dirname -- "$0")/anvi-bench" "$@"\n' > "$td/bin/maw"
+printf '#!/bin/sh\nWORKBENCH_CLI_NAME=anvil-bench exec "$(dirname "$0")/anvi-bench" "$@"\n' > "$td/lib/anvil-bench"
+printf '#!/bin/sh\necho user-owned\n' > "$td/other/maw"
+ln -s /bin/true "$td/other/anvil-bench"
+( . "$script_dir/lib.sh"; wb_cleanup_obsolete_launchers "$td/bin" "$td/lib" "$td/other" )
+if [ ! -e "$td/bin/maw" ] && [ ! -e "$td/lib/anvil-bench" ] &&
+   [ -f "$td/other/maw" ] && [ -L "$td/other/anvil-bench" ]; then
+  ok
+else
+  fail "wb_cleanup_obsolete_launchers must delete only verified Workbench shims"
 fi
 
 # ---- Summary ----

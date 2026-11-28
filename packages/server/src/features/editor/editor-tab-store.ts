@@ -164,7 +164,7 @@ export class EditorTabStore {
       isUnsupportedSchemaError: (error) => error instanceof UnsupportedEditorTabSchemaError,
       recoveryErrorMessage: 'Editor tab store corrupted and backup unavailable',
       onQuarantine: (quarantinePath) => {
-        console.warn(`[maw] corrupt editor tab metadata quarantined at ${quarantinePath}`);
+        console.warn(`[workbench] corrupt editor tab metadata quarantined at ${quarantinePath}`);
       },
     });
 

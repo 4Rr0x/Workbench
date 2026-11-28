@@ -238,7 +238,7 @@ export class BrowserTabStore {
       isUnsupportedSchemaError: (error) => error instanceof UnsupportedBrowserTabSchemaError,
       recoveryErrorMessage: 'Browser tab store corrupted and backup unavailable',
       onQuarantine: (quarantinePath) => {
-        console.warn(`[maw] corrupt browser tab metadata quarantined at ${quarantinePath}`);
+        console.warn(`[workbench] corrupt browser tab metadata quarantined at ${quarantinePath}`);
       },
     });
 

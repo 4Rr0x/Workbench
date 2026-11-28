@@ -1,4 +1,4 @@
-# Shared helpers for update.sh, restart-helper.sh and maw (POSIX sh, sourced).
+# Shared helpers for update.sh, restart-helper.sh and anvi-bench (POSIX sh, sourced).
 #
 # Release state machine (all pointers are symlinks inside $state_dir, replaced atomically):
 #
@@ -422,4 +422,31 @@ wb_refresh_desktop_assets_if_enabled() {
   _data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
   [ -f "$_data_home/applications/workbench.desktop" ] || return 0
   wb_refresh_desktop_assets "${1:-}"
+}
+
+# Remove obsolete Workbench-owned launcher wrappers (maw, anvil-bench) only when ownership
+# is verified by regular-file type and exact 2-line shim contents. Arbitrary user commands
+# with the same names are never touched.
+wb_cleanup_obsolete_launchers() {
+  for _dir in "$@"; do
+    [ -n "$_dir" ] && [ -d "$_dir" ] || continue
+    for _alias in maw anvil-bench; do
+      _target="$_dir/$_alias"
+      [ -f "$_target" ] && [ ! -L "$_target" ] || continue
+      if awk -v alias="$_alias" '
+        BEGIN { l1 = 0; l2 = 0; bad = 0 }
+        NR == 1 { if ($0 == "#!/bin/sh") l1 = 1; else bad = 1; next }
+        NR == 2 {
+          if ($0 == "WORKBENCH_CLI_NAME=" alias " exec \"$(dirname -- \"$0\")/anvi-bench\" \"$@\"" ||
+              $0 == "WORKBENCH_CLI_NAME=" alias " exec \"$(dirname \"$0\")/anvi-bench\" \"$@\"") l2 = 1;
+          else bad = 1;
+          next;
+        }
+        { bad = 1 }
+        END { exit (NR == 2 && l1 == 1 && l2 == 1 && bad == 0) ? 0 : 1 }
+      ' "$_target" 2>/dev/null; then
+        rm -f -- "$_target" 2>/dev/null || true
+      fi
+    done
+  done
 }

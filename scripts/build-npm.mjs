@@ -136,7 +136,7 @@ writeFileSync(
       // listas que se desincronizan cuando se suma una CLI.
       keywords: rootPkg.keywords,
       type: 'module',
-      bin: Object.fromEntries(['anvi-bench', 'anvil-bench', 'maw', 'workbench'].map(name => [name, 'dist/server.js'])),
+      bin: Object.fromEntries(['anvi-bench', 'workbench'].map(name => [name, 'dist/server.js'])),
       files: ['dist', 'LICENSE.UPSTREAM', 'NOTICE', 'LICENSING.md', 'SOURCE.md'],
       engines: rootPkg.engines,
       dependencies,

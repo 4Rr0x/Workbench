@@ -602,7 +602,7 @@ class NativeLayoutCoordinator {
           reg.onDisplayed(visibleSet.has(id) && reg.isReady);
         }
       }).catch((err) => {
-        console.warn('[maw-chatgpt] layout command error:', err);
+        console.warn('[workbench-chatgpt] layout command error:', err);
       });
     }
   }

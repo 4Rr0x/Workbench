@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
-// Only the trusted local MAW renderer receives this preload. Never the website.
+// Only the trusted local Workbench renderer receives this preload. Never the website.
 contextBridge.exposeInMainWorld('workbench', Object.freeze({
   command: command => ipcRenderer.invoke('workbench:chatgpt', command),
   subscribe: callback => {

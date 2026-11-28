@@ -100,8 +100,8 @@ test('control url omits credentials and open authenticates the specified browser
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const control = fileURLToPath(new URL('../../../../../scripts/workbench/control.mjs', import.meta.url));
-  const maw = fileURLToPath(new URL('../../../../../scripts/workbench/maw', import.meta.url));
-  const anvilBench = fileURLToPath(new URL('../../../../../scripts/workbench/anvil-bench', import.meta.url));
+  const anviBench = fileURLToPath(new URL('../../../../../scripts/workbench/anvi-bench', import.meta.url));
+  const workbenchAlias = fileURLToPath(new URL('../../../../../scripts/workbench/workbench', import.meta.url));
   const runtime = path.join(temp, 'workbench');
   const expectedUrl = `http://127.0.0.1:${address.port}/?token=disposable-secret`;
   const clear = await publishReadiness(runtime, expectedUrl);
@@ -121,11 +121,11 @@ test('control url omits credentials and open authenticates the specified browser
       `brave:${expectedUrl}`,
     ]);
 
-    const mawUrlOut = await run(maw, ['url'], { cwd: '/', env: environment });
-    assert.equal(mawUrlOut.stdout.trim(), new URL(expectedUrl).origin + '/');
+    const anviUrlOut = await run(anviBench, ['url'], { cwd: '/', env: environment });
+    assert.equal(anviUrlOut.stdout.trim(), new URL(expectedUrl).origin + '/');
 
-    await run(maw, ['open'], { cwd: '/', env: environment });
-    await run(maw, ['open', 'brave-browser'], { cwd: '/', env: environment });
+    await run(anviBench, ['open'], { cwd: '/', env: environment });
+    await run(anviBench, ['open', 'brave-browser'], { cwd: '/', env: environment });
 
     const allLogs = (await readFile(logFile, 'utf8')).trim().split('\n');
     assert.deepEqual(allLogs, [
@@ -135,17 +135,17 @@ test('control url omits credentials and open authenticates the specified browser
       `brave:${expectedUrl}`,
     ]);
 
-    const helpOut = await run(maw, ['help'], { cwd: '/', env: environment });
-    assert.match(helpOut.stdout, /Usage: maw \{desktop\|start \[--force\]\|stop\|restart \[--force\]\|rollback\|status\|logs \[--follow\]\|url\|open \[browser\]\|update \[--no-restart\|--restart\] \[--ref <ref> --allow-unapproved-ref\]\|migrate\|help\}/);
+    const helpOut = await run(anviBench, ['help'], { cwd: '/', env: environment });
+    assert.match(helpOut.stdout, /Usage: anvi-bench \{desktop\|start \[--force\]\|stop\|restart \[--force\]\|rollback\|status\|logs \[--follow\]\|url\|open \[browser\]\|update \[--no-restart\|--restart\] \[--ref <ref> --allow-unapproved-ref\]\|migrate\|help\}/);
 
-    const anvilUrlOut = await run(anvilBench, ['url'], { cwd: '/', env: environment });
-    assert.equal(anvilUrlOut.stdout.trim(), new URL(expectedUrl).origin + '/');
-    const anvilHelpOut = await run(anvilBench, ['help'], { cwd: '/', env: environment });
-    assert.match(anvilHelpOut.stdout, /Usage: anvil-bench \{desktop\|start \[--force\]\|stop\|restart \[--force\]\|rollback\|status\|logs \[--follow\]\|url\|open \[browser\]\|update \[--no-restart\|--restart\] \[--ref <ref> --allow-unapproved-ref\]\|migrate\|help\}/);
+    const wbUrlOut = await run(workbenchAlias, ['url'], { cwd: '/', env: environment });
+    assert.equal(wbUrlOut.stdout.trim(), new URL(expectedUrl).origin + '/');
+    const wbHelpOut = await run(workbenchAlias, ['help'], { cwd: '/', env: environment });
+    assert.match(wbHelpOut.stdout, /Usage: workbench \{desktop\|start \[--force\]\|stop\|restart \[--force\]\|rollback\|status\|logs \[--follow\]\|url\|open \[browser\]\|update \[--no-restart\|--restart\] \[--ref <ref> --allow-unapproved-ref\]\|migrate\|help\}/);
 
-    await assert.rejects(run(maw, ['url', 'extra'], { cwd: '/', env: environment }));
-    await assert.rejects(run(anvilBench, ['url', 'extra'], { cwd: '/', env: environment }));
-    await assert.rejects(run(maw, ['open', 'b1', 'b2'], { cwd: '/', env: environment }));
+    await assert.rejects(run(anviBench, ['url', 'extra'], { cwd: '/', env: environment }));
+    await assert.rejects(run(workbenchAlias, ['url', 'extra'], { cwd: '/', env: environment }));
+    await assert.rejects(run(anviBench, ['open', 'b1', 'b2'], { cwd: '/', env: environment }));
   } finally {
     await clear();
     await new Promise<void>(resolve => server.close(() => resolve()));

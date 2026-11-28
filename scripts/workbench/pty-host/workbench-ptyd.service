@@ -20,7 +20,7 @@ Environment=NODE_ENV=production
 Environment=HOME=%h
 Environment=XDG_RUNTIME_DIR=%t
 Environment=PATH=@PATH@
-# Independent runtime directory: systemd manages @PTYD_RUNTIME_NAME@ separately from maw.
+# Independent runtime directory: systemd manages @PTYD_RUNTIME_NAME@ separately from workbench.service.
 # Stopping or restarting workbench.service does NOT clean this directory.
 RuntimeDirectory=@PTYD_RUNTIME_NAME@
 RuntimeDirectoryMode=0700

@@ -28,7 +28,7 @@ export async function acquireStoreOwnership(directory: string): Promise<Server |
 }
 
 /**
- * The Workbench release this process was started from, as written by `maw update` into the release root.
+ * The Workbench release this process was started from, as written by `anvi-bench update` into the release root.
  * `null` when running from a source checkout (no release metadata) or when the metadata is unusable.
  * Read once at startup: the process stays pinned to its release even if `current` is switched later.
  */

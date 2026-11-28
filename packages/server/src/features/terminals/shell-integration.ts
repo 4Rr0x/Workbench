@@ -316,8 +316,8 @@ export async function installShellIntegrationSafely(targetDir: string): Promise<
   zshScriptPath: string;
 }> {
   await mkdir(targetDir, { recursive: true });
-  const bashScriptPath = path.join(targetDir, 'maw-bash-integration.sh');
-  const zshScriptPath = path.join(targetDir, 'maw-zsh-integration.zsh');
+  const bashScriptPath = path.join(targetDir, 'workbench-bash-integration.sh');
+  const zshScriptPath = path.join(targetDir, 'workbench-zsh-integration.zsh');
 
   await writeFile(bashScriptPath, generateBashIntegrationScript(), { mode: 0o755 });
   await writeFile(zshScriptPath, generateZshIntegrationScript(), { mode: 0o755 });

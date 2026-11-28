@@ -47,7 +47,7 @@ export class NativeIdentities {
   static async loadForInteractive(file: string): Promise<NativeIdentities> {
     try { return await NativeIdentities.load(file); }
     catch {
-      console.warn('[maw] Native identity attestation unavailable; interactive CLI launch remains available, recovery is disabled.');
+      console.warn('[workbench] Native identity attestation unavailable; interactive CLI launch remains available, recovery is disabled.');
       return NativeIdentities.empty();
     }
   }
