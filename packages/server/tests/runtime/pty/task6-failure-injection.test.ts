@@ -321,6 +321,48 @@ class TestClient {
   messages: ServerMessage[] = [];
   outputChunks: { terminalId: string; data: string; offset?: number }[] = [];
   replays: { terminalId: string; data: string; reset?: boolean; startOffset?: number; endOffset?: number; truncated?: boolean }[] = [];
+  private observedText = new Map<string, { text: string; endOffset: number | null }>();
+
+  private observeReplay(msg: {
+    terminalId: string;
+    data: string;
+    reset?: boolean;
+    startOffset?: number;
+    endOffset?: number;
+  }): void {
+    const entry = this.observedText.get(msg.terminalId) ?? { text: '', endOffset: null };
+    if (msg.reset === true) {
+      entry.text = msg.data;
+      entry.endOffset = typeof msg.endOffset === 'number' ? msg.endOffset : null;
+    } else if (
+      typeof msg.startOffset === 'number' &&
+      typeof msg.endOffset === 'number' &&
+      entry.endOffset !== null
+    ) {
+      if (msg.endOffset <= entry.endOffset) return;
+      if (msg.startOffset < entry.endOffset) {
+        const skipBytes = entry.endOffset - msg.startOffset;
+        entry.text += Buffer.from(msg.data, 'utf8').subarray(skipBytes).toString('utf8');
+      } else {
+        entry.text += msg.data;
+      }
+      entry.endOffset = msg.endOffset;
+    } else {
+      entry.text += msg.data;
+      if (typeof msg.endOffset === 'number') entry.endOffset = msg.endOffset;
+    }
+    this.observedText.set(msg.terminalId, entry);
+  }
+
+  private observeOutput(msg: { terminalId: string; data: string; offset?: number }): void {
+    const entry = this.observedText.get(msg.terminalId) ?? { text: '', endOffset: null };
+    if (typeof msg.offset === 'number' && entry.endOffset !== null && msg.offset <= entry.endOffset) {
+      return;
+    }
+    entry.text += msg.data;
+    if (typeof msg.offset === 'number') entry.endOffset = msg.offset;
+    this.observedText.set(msg.terminalId, entry);
+  }
 
   async connect(port: number, token: string): Promise<void> {
     const url = `ws://127.0.0.1:${port}/ws?token=${token}`;
@@ -331,16 +373,20 @@ class TestClient {
       if (!msg) return;
       this.messages.push(msg);
       if (msg.type === 'terminal.output') {
-        this.outputChunks.push({ terminalId: msg.terminalId, data: msg.data, offset: msg.offset });
+        const chunk = { terminalId: msg.terminalId, data: msg.data, offset: msg.offset };
+        this.outputChunks.push(chunk);
+        this.observeOutput(chunk);
       } else if (msg.type === 'terminal.replay') {
-        this.replays.push({
+        const replay = {
           terminalId: msg.terminalId,
           data: msg.data,
           reset: msg.reset,
           startOffset: msg.startOffset,
           endOffset: msg.endOffset,
           truncated: msg.truncated,
-        });
+        };
+        this.replays.push(replay);
+        this.observeReplay(replay);
       }
     });
 
@@ -355,13 +401,14 @@ class TestClient {
   }
 
   getOutput(): string {
-    return this.outputChunks.map((c) => c.data).join('');
+    return Array.from(this.observedText.values(), (entry) => entry.text).join('');
   }
 
   clear(): void {
     this.outputChunks = [];
     this.replays = [];
     this.messages = [];
+    this.observedText.clear();
   }
 
   async waitForOutput(pattern: string | RegExp, timeoutMs = 5000): Promise<string> {

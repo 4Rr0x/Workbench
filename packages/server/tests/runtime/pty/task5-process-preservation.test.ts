@@ -295,6 +295,48 @@ class WsClient {
   private messages: ServerMessage[] = [];
   private outputChunks: { terminalId: string; data: string; offset?: number }[] = [];
   private replays: { terminalId: string; data: string; reset?: boolean; startOffset?: number; endOffset?: number }[] = [];
+  private observedText = new Map<string, { text: string; endOffset: number | null }>();
+
+  private observeReplay(msg: {
+    terminalId: string;
+    data: string;
+    reset?: boolean;
+    startOffset?: number;
+    endOffset?: number;
+  }): void {
+    const entry = this.observedText.get(msg.terminalId) ?? { text: '', endOffset: null };
+    if (msg.reset === true) {
+      entry.text = msg.data;
+      entry.endOffset = typeof msg.endOffset === 'number' ? msg.endOffset : null;
+    } else if (
+      typeof msg.startOffset === 'number' &&
+      typeof msg.endOffset === 'number' &&
+      entry.endOffset !== null
+    ) {
+      if (msg.endOffset <= entry.endOffset) return;
+      if (msg.startOffset < entry.endOffset) {
+        const skipBytes = entry.endOffset - msg.startOffset;
+        entry.text += Buffer.from(msg.data, 'utf8').subarray(skipBytes).toString('utf8');
+      } else {
+        entry.text += msg.data;
+      }
+      entry.endOffset = msg.endOffset;
+    } else {
+      entry.text += msg.data;
+      if (typeof msg.endOffset === 'number') entry.endOffset = msg.endOffset;
+    }
+    this.observedText.set(msg.terminalId, entry);
+  }
+
+  private observeOutput(msg: { terminalId: string; data: string; offset?: number }): void {
+    const entry = this.observedText.get(msg.terminalId) ?? { text: '', endOffset: null };
+    if (typeof msg.offset === 'number' && entry.endOffset !== null && msg.offset <= entry.endOffset) {
+      return;
+    }
+    entry.text += msg.data;
+    if (typeof msg.offset === 'number') entry.endOffset = msg.offset;
+    this.observedText.set(msg.terminalId, entry);
+  }
 
   async connect(port: number, token: string): Promise<void> {
     const url = `ws://127.0.0.1:${port}/ws?token=${token}`;
@@ -305,15 +347,19 @@ class WsClient {
       if (!msg) return;
       this.messages.push(msg);
       if (msg.type === 'terminal.output') {
-        this.outputChunks.push({ terminalId: msg.terminalId, data: msg.data, offset: msg.offset });
+        const chunk = { terminalId: msg.terminalId, data: msg.data, offset: msg.offset };
+        this.outputChunks.push(chunk);
+        this.observeOutput(chunk);
       } else if (msg.type === 'terminal.replay') {
-        this.replays.push({
+        const replay = {
           terminalId: msg.terminalId,
           data: msg.data,
           reset: msg.reset,
           startOffset: msg.startOffset,
           endOffset: msg.endOffset,
-        });
+        };
+        this.replays.push(replay);
+        this.observeReplay(replay);
       }
     });
 
@@ -328,7 +374,7 @@ class WsClient {
   }
 
   getOutput(): string {
-    return this.outputChunks.map((c) => c.data).join('');
+    return Array.from(this.observedText.values(), (entry) => entry.text).join('');
   }
 
   getLastReplay(): { terminalId: string; data: string; reset?: boolean; startOffset?: number; endOffset?: number } | undefined {
@@ -359,6 +405,7 @@ class WsClient {
   clearOutput(): void {
     this.outputChunks = [];
     this.replays = [];
+    this.observedText.clear();
   }
 
   async waitForOutput(pattern: string | RegExp, timeoutMs = 5000): Promise<string> {
@@ -773,3 +820,75 @@ async function runTask5Concurrency() {
     await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+test('F3: readiness output emitted before terminal.attach is observed cleanly via terminal.replay', async () => {
+  const tmpBase = await mkdtemp(path.join(os.tmpdir(), 'wb-task5-replay-'));
+  const runtimeDir = path.join(tmpBase, 'runtime');
+  const configDir = path.join(tmpBase, 'config');
+  const socketPath = path.join(runtimeDir, 'ptyd.sock');
+  const authPath = path.join(runtimeDir, 'ptyd.auth');
+  const savedXdgConfigHome = process.env.XDG_CONFIG_HOME;
+
+  await fs.promises.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+  await fs.promises.mkdir(configDir, { recursive: true, mode: 0o700 });
+  process.env.XDG_CONFIG_HOME = configDir;
+
+  let backend: DisposableBackend | null = null;
+  let supervisorClient: PtyHostClient | null = null;
+  let client: WsClient | null = null;
+
+  try {
+    backend = await createDisposableBackend({
+      runtimeDir,
+      configDir,
+      socketPath,
+      authPath,
+      shellScript: SYNTHETIC_AGENT_PATH,
+    });
+    supervisorClient = await PtyHostClient.connectOrSpawn({
+      socketPath,
+      authPath,
+      autoSpawn: false,
+    });
+
+    const desc = await backend.registry.open({ cwd: tmpBase, kind: 'shell' });
+    const pid = backend.registry.pidOf(desc.terminalId)!;
+    assert.ok(pid > 0);
+
+    // Wait until the synthetic agent has already emitted AGENT_READY into the
+    // supervisor before any WebSocket client attaches.
+    const readyLine = `AGENT_READY pid=${pid}`;
+    const deadline = Date.now() + 3000;
+    let preAttachReplay = '';
+    while (Date.now() < deadline) {
+      const snap = await supervisorClient.replay(desc.terminalId);
+      preAttachReplay = snap.data;
+      if (preAttachReplay.includes(readyLine)) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(preAttachReplay.includes(readyLine), 'Expected pre-attach readiness output in supervisor replay');
+
+    client = new WsClient();
+    await client.connect(backend.port, backend.token);
+    client.send({
+      type: 'terminal.attach',
+      terminalId: desc.terminalId,
+      cols: 80,
+      rows: 24,
+    });
+
+    const replayMsg = await client.waitForReplay();
+    assert.ok(replayMsg.data.includes(readyLine), 'Initial attach replay must deliver pre-attach readiness line');
+    const observed = await client.waitForOutput(readyLine, 1000);
+    assert.ok(observed.includes(readyLine));
+
+    backend.registry.close(desc.terminalId);
+  } finally {
+    if (client) await client.close().catch(() => {});
+    if (backend) await backend.shutdown().catch(() => {});
+    if (supervisorClient) await supervisorClient.shutdown(true).catch(() => {});
+    if (savedXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = savedXdgConfigHome;
+    await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+  }
+});
