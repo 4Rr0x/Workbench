@@ -161,7 +161,7 @@ case "$command_name" in
     _backend_sub=$(printf '%s\n' "$_backend_info" | sed -n 's/^SubState=//p' | head -n 1)
     _backend_pid=$(printf '%s\n' "$_backend_info" | sed -n 's/^MainPID=//p' | head -n 1)
     if [ -n "$_backend_state" ]; then
-      _backend_desc="$_backend_state${_backend_sub:+ ($_backend_sub)}${_backend_pid:+, PID $_backend_pid}"
+      _backend_desc="$_backend_state${_backend_sub:+ ($_backend_sub)}${_backend_pid:+, PID $_backend_pid} (ActiveState=$_backend_state)"
       case "$_backend_state" in active) _backend_tone=success ;; failed) _backend_tone=error ;; *) _backend_tone=warning ;; esac
     else
       _backend_desc="unavailable ($unit)"
@@ -187,15 +187,24 @@ case "$command_name" in
     fi
     wb_ui_kv "Supervisor" "$_ptyd_desc" "$_ptyd_tone"
 
+    wb_ui_detect_mode 1
+    _st_m=$(wb_ui_sgr "$WB_UI_MODE" muted)
+    _st_r=$(wb_ui_sgr "$WB_UI_MODE" reset)
     for p in current staged healthy previous; do
       t=$(wb_pointer_raw "$p")
-      _label=$(printf '%s' "$p" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
       _val="${t:+$(basename "$t")}"
-      _tone=default
-      [ -n "$_val" ] || _val="none"
-      if [ "$p" = staged ] && [ "$_val" != none ]; then _tone=warning; fi
-      if [ "$p" = healthy ] && [ "$_val" != none ]; then _tone=success; fi
-      wb_ui_kv "$_label" "$_val" "$_tone"
+      _v_col=""
+      if [ -n "$_val" ]; then
+        if [ "$p" = staged ]; then _v_col=$(wb_ui_sgr "$WB_UI_MODE" warning); fi
+        if [ "$p" = healthy ]; then _v_col=$(wb_ui_sgr "$WB_UI_MODE" success); fi
+      else
+        _val="none"
+      fi
+      if [ "$p" = previous ]; then
+        printf '  %sprevious:%s %s%s%s\n' "$_st_m" "$_st_r" "$_v_col" "$_val" "$_st_r"
+      else
+        printf '  %s%-9s%s%s%s%s\n' "$_st_m" "$p:" "$_st_r" "$_v_col" "$_val" "$_st_r"
+      fi
     done
     if [ -n "$(wb_pointer_raw current)" ] && [ "$(wb_pointer_raw current)" != "$(wb_pointer_raw healthy)" ]; then
       wb_ui_msg WARNING 'Note: current is not the verified healthy release (unverified activation or legacy layout).'
