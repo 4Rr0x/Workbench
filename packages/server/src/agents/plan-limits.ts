@@ -16,6 +16,7 @@
  * misma CLI publican lo mismo visto en momentos distintos.
  */
 
+import fs from 'node:fs';
 import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -26,6 +27,14 @@ import {
   type PlanLimitWindow,
 } from '@anvilary/workbench-shared';
 import type { PlanLimitsSource } from './adapter.js';
+import {
+  canonicalHomeHash,
+  filterActiveAccountRecords,
+  hasAgyConversationInProfile,
+  hasClaudeSessionInProfile,
+  matchStatusRecordAttribution,
+  type AttributedRecordEntry,
+} from './usage/attribution.js';
 
 /** Cada cuanto se mira la carpeta de registros mientras alguien escucha. */
 export const PLAN_LIMITS_POLL_INTERVAL_MS = 2_000;
@@ -103,12 +112,31 @@ export function planWindowsOfRecord(value: unknown): PlanLimitWindow[] | null {
 
 interface RecordSlot {
   stamp: string;
+  record: Record<string, unknown> | null;
+  recordAt: number;
   windows: PlanLimitWindow[];
+}
+
+export interface PlanLimitsAttributionOptions {
+  /** Default CLI home/config directory owned by this adapter instance. */
+  readonly profileDir: () => string;
+  /** Default adapter profile identifier (e.g. 'agy', 'claude-code'). */
+  readonly profileId: string;
+  /** Optional sibling profileIds that legitimately share this canonical directory. */
+  readonly siblingProfileIds?: readonly string[];
+  /** Independent profile directories whose legacy records must not leak into this adapter. */
+  readonly otherProfileDirs?: () => readonly string[];
+  /** Readable status record versions when enforcing account isolation. */
+  readonly readableVersions?: readonly number[];
+  /** Disk-ownership check kind for legacy untagged status records. */
+  readonly kind: 'antigravity' | 'claude-code';
 }
 
 export interface PlanLimitsRecordDirOptions {
   intervalMs?: number;
   maxAgeMs?: number;
+  /** Optional account/profile attribution filter for multi-account isolation. */
+  attribution?: PlanLimitsAttributionOptions;
   /** Para el chequeo. */
   now?: () => number;
 }
@@ -119,6 +147,7 @@ export class PlanLimitsRecordDir implements PlanLimitsSource {
   private readonly slots = new Map<string, RecordSlot>();
   private readonly intervalMs: number;
   private readonly maxAgeMs: number;
+  private readonly attribution?: PlanLimitsAttributionOptions;
   private readonly now: () => number;
   private subscribers = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -132,6 +161,7 @@ export class PlanLimitsRecordDir implements PlanLimitsSource {
   ) {
     this.intervalMs = options.intervalMs ?? PLAN_LIMITS_POLL_INTERVAL_MS;
     this.maxAgeMs = options.maxAgeMs ?? PLAN_LIMITS_RECORD_MAX_AGE_MS;
+    this.attribution = options.attribution;
     this.now = options.now ?? Date.now;
   }
 
@@ -200,25 +230,111 @@ export class PlanLimitsRecordDir implements PlanLimitsSource {
         next.set(file.name, previous);
         continue;
       }
-      const windows = await this.read(path.join(dir, file.name));
+      const readResult = await this.read(path.join(dir, file.name), file.mtimeMs);
       // Un archivo a medio escribir no pisa lo anterior: se relee en la vuelta siguiente.
-      if (windows === null) {
+      if (readResult === null) {
         if (previous !== undefined) next.set(file.name, previous);
         continue;
       }
-      next.set(file.name, { stamp: file.stamp, windows });
+      next.set(file.name, {
+        stamp: file.stamp,
+        record: readResult.record,
+        recordAt: readResult.recordAt,
+        windows: readResult.windows,
+      });
     }
 
     this.slots.clear();
     for (const [name, slot] of next) this.slots.set(name, slot);
-    this.book.replace([...this.slots.values()].flatMap((slot) => slot.windows));
+    this.book.replace(this.resolveMergedWindows([...this.slots.values()]));
   }
 
-  private async read(file: string): Promise<PlanLimitWindow[] | null> {
+  private resolveMergedWindows(slots: readonly RecordSlot[]): PlanLimitWindow[] {
+    const attr = this.attribution;
+    if (!attr) {
+      return slots.flatMap((slot) => slot.windows);
+    }
+
+    const profileDir = attr.profileDir();
+    let canonicalDir = path.resolve(profileDir);
+    try {
+      canonicalDir = fs.realpathSync(canonicalDir);
+    } catch {
+      // Directory may not exist yet.
+    }
+    const hashes = new Set<string>();
+    const hRaw = canonicalHomeHash(profileDir);
+    if (hRaw) hashes.add(hRaw);
+    const hCanon = canonicalHomeHash(canonicalDir);
+    if (hCanon) hashes.add(hCanon);
+    const siblingIds = attr.siblingProfileIds ? new Set(attr.siblingProfileIds) : undefined;
+    const otherDirs = attr.otherProfileDirs?.().filter((d) => {
+      try {
+        return fs.realpathSync(d) !== canonicalDir;
+      } catch {
+        return path.resolve(d) !== path.resolve(profileDir);
+      }
+    }) ?? [];
+
+    const matched: (AttributedRecordEntry & { windows: PlanLimitWindow[] })[] = [];
+    for (const slot of slots) {
+      const rec = slot.record;
+      if (rec === null) continue;
+      if (
+        attr.readableVersions &&
+        (typeof rec['v'] !== 'number' || !attr.readableVersions.includes(rec['v']))
+      ) {
+        continue;
+      }
+      const id =
+        attr.kind === 'antigravity'
+          ? (typeof rec['conversationId'] === 'string' ? rec['conversationId'] : '')
+          : (typeof rec['sessionId'] === 'string' ? rec['sessionId'] : '');
+      if (!id) continue;
+
+      const decision = matchStatusRecordAttribution(
+        rec,
+        { profileId: attr.profileId, profileDir, canonicalDir },
+        hashes,
+        siblingIds,
+      );
+      if (decision === 'mismatched') continue;
+      if (decision === 'legacy-untagged') {
+        const owns =
+          attr.kind === 'antigravity'
+            ? hasAgyConversationInProfile(profileDir, id)
+            : hasClaudeSessionInProfile(profileDir, id);
+        if (!owns) continue;
+        const ambiguous = otherDirs.some((other) =>
+          attr.kind === 'antigravity'
+            ? hasAgyConversationInProfile(other, id)
+            : hasClaudeSessionInProfile(other, id),
+        );
+        if (ambiguous) continue;
+      }
+
+      matched.push({ record: rec, recordAt: slot.recordAt, windows: slot.windows });
+    }
+
+    matched.sort((a, b) => b.recordAt - a.recordAt);
+    const active = filterActiveAccountRecords(matched);
+    return active.flatMap((entry) => entry.windows);
+  }
+
+  private async read(
+    file: string,
+    mtimeMs: number,
+  ): Promise<{ record: Record<string, unknown> | null; recordAt: number; windows: PlanLimitWindow[] } | null> {
     try {
       const info = await stat(file);
-      if (info.size === 0 || info.size > PLAN_LIMITS_RECORD_MAX_BYTES) return [];
-      return planWindowsOfRecord(JSON.parse(await readFile(file, 'utf8')));
+      if (info.size === 0 || info.size > PLAN_LIMITS_RECORD_MAX_BYTES) {
+        return { record: null, recordAt: mtimeMs, windows: [] };
+      }
+      const parsed = asRecord(JSON.parse(await readFile(file, 'utf8')));
+      const windows = planWindowsOfRecord(parsed);
+      if (windows === null) return null;
+      const atVal = parsed && typeof parsed['at'] === 'number' && Number.isFinite(parsed['at']) ? parsed['at'] : mtimeMs;
+      return { record: parsed, recordAt: atVal, windows };
     } catch {
       return null;
     }

@@ -299,7 +299,10 @@ test('Agents Usage WebSocket: real collector multi-profile snapshot preserves qu
     assert.equal(p.modelProvider, 'Anthropic');
     assert.equal(p.quotaWindows.length, 1);
     assert.equal(p.quotaWindows[0].windowId, 'claude-daily');
-    assert.equal(p.tokens.scope, 'latest-turn');
+    assert.equal(p.tokens.scope, 'session-total');
+    assert.equal(p.tokens.inputTokens, 4200);
+    assert.equal(p.tokens.outputTokens, 800);
+    assert.equal(p.tokens.totalTokens, undefined);
   } finally {
     ws.close();
     await cleanup();

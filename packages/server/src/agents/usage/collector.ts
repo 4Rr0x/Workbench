@@ -6,6 +6,10 @@ import type {
   TokenScope,
   TokenScopeBreakdown,
 } from '@anvilary/workbench-shared';
+import { agentStatusDir } from '../../shared/app-paths.js';
+import { STATUS_LINE_READABLE_VERSIONS } from '../antigravity/statusline-script.js';
+import { CLAUDE_STATUS_LINE_READABLE_VERSIONS } from '../claude-code/statusline-script.js';
+import { loadStatusRecordCache, type PreloadedStatusDirectory } from './attribution.js';
 import { discoverProfiles, type MonitoredProfileConfig } from './discovery.js';
 import { collectCodexUsage } from './codex-collector.js';
 import { collectClaudeUsage } from './claude-collector.js';
@@ -58,6 +62,8 @@ export class AgentsUsageCollector {
     const discovered = discoverProfiles(this.options.configs);
 
     const siblingsByCanonical = new Map<string, Set<string>>();
+    let needsAgyDir = false;
+    let needsClaudeDir = false;
     for (const p of discovered) {
       let set = siblingsByCanonical.get(p.canonicalDir);
       if (!set) {
@@ -65,7 +71,28 @@ export class AgentsUsageCollector {
         siblingsByCanonical.set(p.canonicalDir, set);
       }
       set.add(p.profileId);
+      if (p.profileId.startsWith('agy') || (!p.profileId.startsWith('codex') && !p.profileId.startsWith('claude') && p.defaultProvider !== 'OpenAI' && p.defaultProvider !== 'Anthropic')) {
+        needsAgyDir = true;
+      }
+      if (p.profileId === 'claude-code' || p.profileId.startsWith('claude') || (!p.profileId.startsWith('codex') && !p.profileId.startsWith('agy') && p.defaultProvider === 'Anthropic')) {
+        needsClaudeDir = true;
+      }
     }
+
+    const agyCache: PreloadedStatusDirectory | undefined = needsAgyDir
+      ? loadStatusRecordCache(
+          this.options.antigravityStatusDir ?? agentStatusDir('antigravity'),
+          STATUS_LINE_READABLE_VERSIONS,
+          effectiveNow,
+        )
+      : undefined;
+    const claudeCache: PreloadedStatusDirectory | undefined = needsClaudeDir
+      ? loadStatusRecordCache(
+          this.options.claudeStatusDir ?? agentStatusDir('claude-code'),
+          CLAUDE_STATUS_LINE_READABLE_VERSIONS,
+          effectiveNow,
+        )
+      : undefined;
 
     const profilePromises = discovered.map((profile) => {
       const siblingProfileIds = siblingsByCanonical.get(profile.canonicalDir);
@@ -81,6 +108,7 @@ export class AgentsUsageCollector {
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
             otherProfileDirs,
+            preloadedDirectory: claudeCache,
             nowMs: effectiveNow,
           }));
         } else if (profile.profileId.startsWith('agy')) {
@@ -89,6 +117,7 @@ export class AgentsUsageCollector {
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
             otherProfileDirs,
+            preloadedDirectory: agyCache,
             nowMs: effectiveNow,
           }));
         } else {
@@ -100,6 +129,7 @@ export class AgentsUsageCollector {
               integrationsPath: this.options.integrationsPath,
               siblingProfileIds,
               otherProfileDirs,
+              preloadedDirectory: claudeCache,
               nowMs: effectiveNow,
             }));
           }
@@ -108,6 +138,7 @@ export class AgentsUsageCollector {
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
             otherProfileDirs,
+            preloadedDirectory: agyCache,
             nowMs: effectiveNow,
           }));
         }
@@ -177,6 +208,7 @@ export class AgentsUsageCollector {
     let totalCostUSD = 0;
     let accountTokens = 0;
     let sessionTokens = 0;
+    let recentSessionTokens = 0;
     let latestTurnTokens = 0;
     const distinctScopes = new Set<TokenScope>();
     let availableProfiles = 0;
@@ -219,7 +251,7 @@ export class AgentsUsageCollector {
           const inp = p.tokens.inputTokens ?? 0;
           const out = p.tokens.outputTokens ?? 0;
           const cached = p.tokens.cachedInputTokens ?? 0;
-          const tot = p.tokens.totalTokens ?? (inp + out + cached);
+          const tot = typeof p.tokens.totalTokens === 'number' ? p.tokens.totalTokens : 0;
 
           provData.totalTokens += tot;
           totalTokens += tot;
@@ -227,12 +259,14 @@ export class AgentsUsageCollector {
           totalOutputTokens += out;
           totalCachedTokens += cached;
 
-          if (p.tokens.scope) {
+          if (p.tokens.scope && typeof p.tokens.totalTokens === 'number') {
             provData.scopes.add(p.tokens.scope);
             distinctScopes.add(p.tokens.scope);
             if (p.tokens.scope === 'latest-turn') {
               latestTurnTokens += tot;
-            } else if (p.tokens.scope === 'session-total' || p.tokens.scope === 'recent-sessions') {
+            } else if (p.tokens.scope === 'recent-sessions') {
+              recentSessionTokens += tot;
+            } else if (p.tokens.scope === 'session-total') {
               sessionTokens += tot;
             } else {
               accountTokens += tot;
@@ -279,6 +313,7 @@ export class AgentsUsageCollector {
         ? {
             accountTokens,
             sessionTokens,
+            recentSessionTokens: recentSessionTokens > 0 ? recentSessionTokens : undefined,
             latestTurnTokens,
             hasMixedScopes: distinctScopes.size > 1,
           }

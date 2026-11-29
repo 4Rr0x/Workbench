@@ -32,6 +32,7 @@ import { appConfigDir, agentStatusDir, cliLogsTempDir, integrationsDir } from '.
 import type { AgentAdapter, AgentInput, LaunchHook, LaunchInput, LaunchPlan, SpawnedContext } from '../adapter.js';
 import { commandNotFoundMessage, locateCommand } from '../locate.js';
 import { PlanLimitsRecordDir } from '../plan-limits.js';
+import { defaultMonitoredProfiles } from '../usage/discovery.js';
 import { removeStaleCatalogCopies } from './catalog.js';
 import { FileStampSignal } from './catalog-signal.js';
 import {
@@ -53,7 +54,7 @@ import { geminiHome, settingsPath } from './paths.js';
 import { createAntigravityQueueEdit } from './queue-edit.js';
 import { readAntigravitySettings } from './settings.js';
 import { AntigravityStatusSource, AntigravityStatusStore, createFollowerStatusLine } from './status.js';
-import { installStatusLineScript, statusLineFragment, statusLineScriptPath } from './statusline-script.js';
+import { installStatusLineScript, STATUS_LINE_READABLE_VERSIONS, statusLineFragment, statusLineScriptPath } from './statusline-script.js';
 
 /**
  * Si se pasa `--add-dir <cwd>` al lanzar. Medido: sin el, el indice de la CLI
@@ -207,7 +208,22 @@ export function createAntigravityAdapter(options: AntigravityAdapterOptions = {}
     status line guarda la cuota en el mismo registro de cada conversacion. Sin
     la status line no hay registros, y no hay medidor del plan.
   */
-  const planLimits = new PlanLimitsRecordDir(() => agentStatusDir('antigravity'));
+  const planLimits = new PlanLimitsRecordDir(() => agentStatusDir('antigravity'), {
+    attribution: {
+      kind: 'antigravity',
+      profileId: 'agy',
+      siblingProfileIds: ['agy00'],
+      profileDir: () => path.dirname(geminiHome()),
+      otherProfileDirs: () => {
+        const ownDir = path.dirname(geminiHome());
+        return defaultMonitoredProfiles()
+          .filter((p) => p.profileId.startsWith('agy') && p.profileId !== 'agy' && p.profileId !== 'agy00')
+          .map((p) => p.profileDir)
+          .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0 && dir !== ownDir);
+      },
+      readableVersions: STATUS_LINE_READABLE_VERSIONS,
+    },
+  });
 
   const scriptPath = (): string => statusLineScriptPath(integrationsDir());
 

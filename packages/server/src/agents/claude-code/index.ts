@@ -36,6 +36,7 @@ import type {
 } from '../adapter.js';
 import { commandNotFoundMessage, locateCommand } from '../locate.js';
 import { PlanLimitsRecordDir, removeStalePlanRecords } from '../plan-limits.js';
+import { defaultMonitoredProfiles } from '../usage/discovery.js';
 import { readAgentDefaults } from './agent-defaults.js';
 import { CliStatusWatcher, isIdleStatus } from './cli-status.js';
 import { CLAUDE_CODE_COMMAND, CLAUDE_CODE_INSTALL_URL } from './constants.js';
@@ -49,6 +50,7 @@ import { createClaudeCodeQueueEdit } from './queue-edit.js';
 import { createClaudeCodeRewind } from './rewind-menu.js';
 import { createClaudeCodeScreenQuestions } from './question-screen.js';
 import {
+  CLAUDE_STATUS_LINE_READABLE_VERSIONS,
   claudeStatusLineFragment,
   claudeStatusLineScriptPath,
   installClaudeStatusLineScript,
@@ -177,7 +179,21 @@ export function createClaudeCodeAdapter(options: ClaudeCodeAdapterOptions = {}):
     por su status line. Con la de la app puesta, su script deja un registro por
     sesion y de ahi sale el medidor del plan; sin ella no hay nada que leer.
   */
-  const planLimits = new PlanLimitsRecordDir(claudePlanRecordsDir);
+  const planLimits = new PlanLimitsRecordDir(claudePlanRecordsDir, {
+    attribution: {
+      kind: 'claude-code',
+      profileId: 'claude-code',
+      profileDir: () => path.dirname(claudeUserSettingsPath()),
+      otherProfileDirs: () => {
+        const ownDir = path.dirname(claudeUserSettingsPath());
+        return defaultMonitoredProfiles()
+          .filter((p) => p.profileId.startsWith('claude') && p.profileId !== 'claude-code')
+          .map((p) => p.profileDir)
+          .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0 && dir !== ownDir);
+      },
+      readableVersions: CLAUDE_STATUS_LINE_READABLE_VERSIONS,
+    },
+  });
   let statusLineState: StatusLineState = 'missing';
   /** true despues de `prepare`: recien ahi la app puede escribir en su carpeta por esta CLI. */
   let prepared = false;

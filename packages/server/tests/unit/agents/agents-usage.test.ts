@@ -10,8 +10,14 @@ import { collectCodexUsage } from '../../../src/agents/usage/codex-collector.js'
 import { collectClaudeUsage } from '../../../src/agents/usage/claude-collector.js';
 import { collectAntigravityUsage } from '../../../src/agents/usage/antigravity-collector.js';
 import { AgentsUsageCollector } from '../../../src/agents/usage/collector.js';
-import { installStatusLineScript } from '../../../src/agents/antigravity/statusline-script.js';
+import { installStatusLineScript, STATUS_LINE_READABLE_VERSIONS } from '../../../src/agents/antigravity/statusline-script.js';
 import { installClaudeStatusLineScript } from '../../../src/agents/claude-code/statusline-script.js';
+import { PlanLimitsBook, PlanLimitsRecordDir } from '../../../src/agents/plan-limits.js';
+import {
+  filterActiveAccountRecords,
+  loadStatusRecordCache,
+  profileHomeHashes,
+} from '../../../src/agents/usage/attribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -503,9 +509,10 @@ describe('Agents Usage Backend', () => {
         assert.equal(pA.weeklyUtilization.usedPercent, 30);
         assert.equal(pA.quotaWindows?.length, 4);
         assert.equal(pA.tokens.scope, 'latest-turn');
-        assert.equal(pA.tokens.inputTokens, 18500);
-        assert.equal(pA.tokens.outputTokens, 2400);
+        assert.equal(pA.tokens.inputTokens, 1200);
+        assert.equal(pA.tokens.outputTokens, 400);
         assert.equal(pA.tokens.cachedInputTokens, 6000);
+        assert.equal(pA.tokens.totalTokens, 7600);
 
         // Profile B must NOT inherit Profile A's 4 windows, must detect expired window + Anthropic model vendor under Google owner
         assert.equal(pB.provider, 'Google');
@@ -701,7 +708,10 @@ describe('Agents Usage Backend', () => {
         assert.equal(agyUsage.fiveHourUtilization.usedPercent, 10, 'Must resolve symlinked homeHash cleanly');
         assert.equal(agyUsage.quotaWindows?.length, 1, 'Must discard older Account A windows and mismatched WORKBENCH_PROFILE_ID records');
         assert.equal(agyUsage.quotaWindows?.[0]?.windowId, 'new-5h');
-        assert.equal(agyUsage.tokens.totalTokens, 1700);
+        assert.equal(agyUsage.tokens.scope, 'session-total');
+        assert.equal(agyUsage.tokens.inputTokens, 1500);
+        assert.equal(agyUsage.tokens.outputTokens, 200);
+        assert.equal(agyUsage.tokens.totalTokens, undefined);
         assert.ok(agyUsage.statusLineSetup?.fragment?.includes('stack_with_default'));
 
         // 3b. Legacy untagged record claimed by two independent profiles via shared/symlinked brain dir must be rejected as ambiguous
@@ -857,6 +867,433 @@ describe('Agents Usage Backend', () => {
       assert.ok(!serialized.includes('Bearer '), 'Must never leak bearer tokens');
       assert.ok(!serialized.includes('auth_token'), 'Must never leak auth tokens');
       assert.ok(!serialized.includes('cookie'), 'Must never leak session cookies');
+    });
+  });
+
+  describe('F1-F5 Independent Review Regressions', () => {
+    it('F1: rejects ambiguous account-switch and mixed tagged/untagged telemetry', () => {
+      const now = 1_780_000_000_000;
+
+      // 1. Account A -> Account B switch keeps only contiguous newest B records
+      const switched = filterActiveAccountRecords([
+        { recordAt: now, record: { accountHash: 'acct-b', v: 2 } },
+        { recordAt: now - 1000, record: { accountHash: 'acct-b', v: 2 } },
+        { recordAt: now - 2000, record: { accountHash: 'acct-a', v: 2 } },
+      ]);
+      assert.equal(switched.length, 2);
+      assert.ok(switched.every((e) => e.record['accountHash'] === 'acct-b'));
+
+      // 2. Untagged record between differently tagged records is NEVER merged into active account B
+      const interleaved = filterActiveAccountRecords([
+        { recordAt: now, record: { accountHash: 'acct-b', tag: 'newest-b' } },
+        { recordAt: now - 500, record: { tag: 'untagged-middle' } },
+        { recordAt: now - 2000, record: { accountHash: 'acct-a', tag: 'older-a' } },
+      ]);
+      assert.deepEqual(
+        interleaved.map((e) => e.record['tag']),
+        ['newest-b'],
+      );
+
+      // 3. Newest record is untagged while older tagged records exist -> returns [] (withheld)
+      const newestUntagged = filterActiveAccountRecords([
+        { recordAt: now, record: { tag: 'newest-untagged' } },
+        { recordAt: now - 1000, record: { accountHash: 'acct-a', tag: 'older-a' } },
+      ]);
+      assert.deepEqual(newestUntagged, []);
+
+      // 4. Missing accountHash across ALL records -> historical compatibility preserves entries
+      const allUntagged = filterActiveAccountRecords([
+        { recordAt: now, record: { tag: 'u1' } },
+        { recordAt: now - 1000, record: { tag: 'u2' } },
+      ]);
+      assert.equal(allUntagged.length, 2);
+
+      // 5. Multiple records sharing the SAME verified accountHash merge cleanly (even across an untagged hole)
+      const sameAccount = filterActiveAccountRecords([
+        { recordAt: now, record: { accountHash: 'acct-a', tag: 'a1' } },
+        { recordAt: now - 500, record: { tag: 'untagged-hole' } },
+        { recordAt: now - 1000, record: { accountHash: 'acct-a', tag: 'a2' } },
+      ]);
+      assert.deepEqual(
+        sameAccount.map((e) => e.record['tag']),
+        ['a1', 'a2'],
+      );
+    });
+
+    it('F1/F6: independent profiles sharing symlinked brain dir do not inherit mismatched tagged telemetry', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-f1-symlink-'));
+      try {
+        const sharedBrain = join(root, 'shared-brain');
+        await mkdir(join(sharedBrain, 'conv-1111'), { recursive: true });
+        const profileOne = join(root, 'agy-one');
+        const profileTwo = join(root, 'agy-two');
+        await mkdir(join(profileOne, '.gemini', 'antigravity-cli'), { recursive: true });
+        await mkdir(join(profileTwo, '.gemini', 'antigravity-cli'), { recursive: true });
+        await symlink(sharedBrain, join(profileOne, '.gemini', 'antigravity-cli', 'brain'));
+        await symlink(sharedBrain, join(profileTwo, '.gemini', 'antigravity-cli', 'brain'));
+
+        const statusDir = join(root, 'status');
+        await mkdir(statusDir, { recursive: true });
+        const now = Date.now();
+        const hashesOne = profileHomeHashes({
+          profileDir: profileOne,
+          canonicalDir: profileOne,
+        });
+
+        await writeFile(
+          join(statusDir, 'conv-1111.json'),
+          JSON.stringify({
+            v: 2,
+            at: now,
+            conversationId: 'conv-1111',
+            profileId: 'agy-one',
+            homeHash: [...hashesOne][0],
+            accountHash: 'acct-one',
+            contextWindow: { currentUsage: { inputTokens: 100, outputTokens: 50 } },
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 44, resetsAt: now + 3600_000, observedAt: now }],
+          }),
+        );
+
+        const resTwo = collectAntigravityUsage(
+          {
+            profileId: 'agy-two',
+            label: 'AGY Two',
+            provider: 'Google',
+            defaultProvider: 'Google',
+            binaryName: 'agy',
+            executablePath: '/usr/bin/agy',
+            profileDir: profileTwo,
+            canonicalDir: profileTwo,
+            isSharedStorage: false,
+            availability: 'available',
+          },
+          { statusDir, otherProfileDirs: [profileOne], nowMs: now },
+        );
+        assert.equal(resTwo.fiveHourUtilization.status, 'unavailable');
+        assert.equal(resTwo.tokens.status, 'unavailable');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('F2: PlanLimitsRecordDir isolates AGY default profile from other AGY profiles and ambiguous account switches', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-f2-plan-'));
+      try {
+        const homeDefault = join(root, 'home-default');
+        const homeOther = join(root, 'home-other');
+        const statusDir = join(root, 'agent-status', 'antigravity');
+        await mkdir(join(homeDefault, '.gemini', 'antigravity-cli', 'brain', 'conv-default'), { recursive: true });
+        await mkdir(join(homeOther, '.gemini', 'antigravity-cli', 'brain', 'conv-other'), { recursive: true });
+        await mkdir(statusDir, { recursive: true });
+
+        const now = Date.now();
+        const hashesDefault = profileHomeHashes({
+          profileDir: homeDefault,
+          canonicalDir: homeDefault,
+        });
+        const hashesOther = profileHomeHashes({
+          profileDir: homeOther,
+          canonicalDir: homeOther,
+        });
+
+        const convDefNew = '11111111-1111-4111-8111-111111111111';
+        const convDefOld = '22222222-2222-4222-8222-222222222222';
+        const convOther = '33333333-3333-4333-8333-333333333333';
+        const convUntagged = '44444444-4444-4444-8444-444444444444';
+
+        // Current account on default profile (`agy`): 22%
+        await writeFile(
+          join(statusDir, `${convDefNew}.json`),
+          JSON.stringify({
+            v: 2,
+            at: now - 1000,
+            conversationId: 'conv-default',
+            profileId: 'agy',
+            homeHash: [...hashesDefault][0],
+            accountHash: 'acct-current',
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 22, resetsAt: now + 3600_000, observedAt: now - 1000 }],
+          }),
+        );
+        // Prior account on default profile before switch: 99% (must NOT override/mix)
+        await writeFile(
+          join(statusDir, `${convDefOld}.json`),
+          JSON.stringify({
+            v: 2,
+            at: now - 5000,
+            conversationId: 'conv-default',
+            profileId: 'agy',
+            homeHash: [...hashesDefault][0],
+            accountHash: 'acct-old',
+            planLimits: [
+              { id: 'five_hour', minutes: 300, usedPercent: 99, resetsAt: now + 1800_000, observedAt: now - 5000 },
+              { id: 'seven_day', minutes: 10080, usedPercent: 95, resetsAt: now + 86400_000, observedAt: now - 5000 },
+            ],
+          }),
+        );
+        // Independent AGY01 profile: 87% with newer timestamp (must NOT leak into default AGY)
+        await writeFile(
+          join(statusDir, `${convOther}.json`),
+          JSON.stringify({
+            v: 2,
+            at: now,
+            conversationId: 'conv-other',
+            profileId: 'agy01',
+            homeHash: [...hashesOther][0],
+            accountHash: 'acct-other-profile',
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 87, resetsAt: now + 7200_000, observedAt: now }],
+          }),
+        );
+
+        const defaultPlanDir = new PlanLimitsRecordDir(() => statusDir, {
+          now: () => now + 1500,
+          attribution: {
+            kind: 'antigravity',
+            profileId: 'agy',
+            siblingProfileIds: ['agy00'],
+            profileDir: () => homeDefault,
+            otherProfileDirs: () => [homeOther],
+            readableVersions: STATUS_LINE_READABLE_VERSIONS,
+          },
+        });
+
+        await defaultPlanDir.tick();
+        const windows = defaultPlanDir.current();
+        assert.equal(windows.length, 1);
+        assert.equal(windows[0]?.usedPercent, 22);
+        assert.equal(windows[0]?.resetsAt, now + 3600_000);
+
+        // If a newer untagged record lands in statusDir alongside tagged history -> withhold plan limits
+        await writeFile(
+          join(statusDir, `${convUntagged}.json`),
+          JSON.stringify({
+            v: 2,
+            at: now + 1000,
+            conversationId: 'conv-default',
+            profileId: 'agy',
+            homeHash: [...hashesDefault][0],
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 5, resetsAt: now + 3600_000, observedAt: now + 1000 }],
+          }),
+        );
+        await defaultPlanDir.tick();
+        assert.deepEqual(defaultPlanDir.current(), []);
+
+        // Codex PlanLimitsBook still preserves direct turn recording untouched
+        const codexBook = new PlanLimitsBook();
+        codexBook.observe([{ id: 'five_hour', minutes: 300, usedPercent: 31, resetsAt: now + 3600_000, observedAt: now }]);
+        assert.equal(codexBook.current()[0]?.usedPercent, 31);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('F4: AGY tokens keep currentUsage single-request scope and avoid mixing totalInputTokens/currentUsage', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-f4-tokens-'));
+      try {
+        const profileA = join(root, 'agy-current');
+        const profileB = join(root, 'agy-fallback');
+        const statusDir = join(root, 'status');
+        await mkdir(join(profileA, '.gemini', 'antigravity-cli', 'brain', 'conv-a'), { recursive: true });
+        await mkdir(join(profileB, '.gemini', 'antigravity-cli', 'brain', 'conv-b'), { recursive: true });
+        await mkdir(statusDir, { recursive: true });
+        const now = Date.now();
+        const hashesA = profileHomeHashes({ profileDir: profileA, canonicalDir: profileA });
+        const hashesB = profileHomeHashes({ profileDir: profileB, canonicalDir: profileB });
+
+        await writeFile(
+          join(statusDir, 'conv-a.json'),
+          JSON.stringify({
+            v: 2,
+            at: now,
+            conversationId: 'conv-a',
+            profileId: 'agy-a',
+            homeHash: [...hashesA][0],
+            contextWindow: {
+              totalInputTokens: 50_000,
+              totalOutputTokens: 8_000,
+              currentUsage: {
+                inputTokens: 1_200,
+                outputTokens: 400,
+                cacheReadInputTokens: 5_000,
+                cacheCreationInputTokens: 1_000,
+              },
+            },
+          }),
+        );
+
+        await writeFile(
+          join(statusDir, 'conv-b.json'),
+          JSON.stringify({
+            v: 2,
+            at: now,
+            conversationId: 'conv-b',
+            profileId: 'agy-b',
+            homeHash: [...hashesB][0],
+            contextWindow: {
+              totalInputTokens: 900,
+              totalOutputTokens: 100,
+              currentUsage: null,
+            },
+          }),
+        );
+
+        const resA = collectAntigravityUsage(
+          {
+            profileId: 'agy-a',
+            label: 'AGY A',
+            provider: 'Google',
+            defaultProvider: 'Google',
+            binaryName: 'agy',
+            executablePath: '/usr/bin/agy',
+            profileDir: profileA,
+            canonicalDir: profileA,
+            isSharedStorage: false,
+            availability: 'available',
+          },
+          { statusDir, nowMs: now },
+        );
+        assert.equal(resA.tokens.scope, 'latest-turn');
+        assert.equal(resA.tokens.inputTokens, 1200);
+        assert.equal(resA.tokens.outputTokens, 400);
+        assert.equal(resA.tokens.cachedInputTokens, 6000);
+        assert.equal(resA.tokens.totalTokens, 7600);
+
+        const resB = collectAntigravityUsage(
+          {
+            profileId: 'agy-b',
+            label: 'AGY B',
+            provider: 'Google',
+            defaultProvider: 'Google',
+            binaryName: 'agy',
+            executablePath: '/usr/bin/agy',
+            profileDir: profileB,
+            canonicalDir: profileB,
+            isSharedStorage: false,
+            availability: 'available',
+          },
+          { statusDir, nowMs: now },
+        );
+        assert.equal(resB.tokens.scope, 'session-total');
+        assert.equal(resB.tokens.inputTokens, 900);
+        assert.equal(resB.tokens.outputTokens, 100);
+        assert.equal(resB.tokens.cachedInputTokens, undefined);
+        assert.equal(resB.tokens.totalTokens, undefined);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('F3/F5: collector separates recentSessionTokens from sessionTokens and scans shared status directories once', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-f5-populated-'));
+      try {
+        const agyStatusDir = join(root, 'status', 'antigravity');
+        const claudeStatusDir = join(root, 'status', 'claude-code');
+        await mkdir(agyStatusDir, { recursive: true });
+        await mkdir(claudeStatusDir, { recursive: true });
+
+        const now = Date.now();
+        const configs: MonitoredProfileConfig[] = [];
+
+        // 6 independent AGY profiles with multiple records/profile + 1 shared symlink alias
+        const agyDirs: string[] = [];
+        for (let i = 0; i < 6; i++) {
+          const dir = join(root, `agy0${i + 1}`);
+          agyDirs.push(dir);
+          const conv = `conv-agy-${i + 1}`;
+          await mkdir(join(dir, '.gemini', 'antigravity-cli', 'brain', conv), { recursive: true });
+          const hashes = profileHomeHashes({
+            profileDir: dir,
+            canonicalDir: dir,
+          });
+          const hash = [...hashes][0];
+          for (let r = 0; r < 3; r++) {
+            await writeFile(
+              join(agyStatusDir, `${conv}-${r}.json`),
+              JSON.stringify({
+                v: 2,
+                at: now - r * 1000,
+                conversationId: conv,
+                profileId: `agy0${i + 1}`,
+                homeHash: hash,
+                accountHash: `acct-agy-${i + 1}`,
+                contextWindow: { currentUsage: { inputTokens: 100, outputTokens: 25 } },
+                planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 10 + i, resetsAt: now + 3600_000, observedAt: now - r * 1000 }],
+              }),
+            );
+          }
+          configs.push({
+            profileId: `agy0${i + 1}`,
+            label: `AGY 0${i + 1}`,
+            agentType: 'antigravity',
+            defaultProvider: 'Google',
+            profileDir: dir,
+          });
+        }
+
+        // Expired + malformed JSON in AGY status dir
+        await writeFile(join(agyStatusDir, 'malformed.json'), '{broken json');
+        await writeFile(
+          join(agyStatusDir, 'expired.json'),
+          JSON.stringify({
+            v: 2,
+            at: now - 10 * 24 * 3600_000,
+            conversationId: 'conv-agy-1',
+            profileId: 'agy01',
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 55, resetsAt: now - 60_000, observedAt: now - 10 * 24 * 3600_000 }],
+          }),
+        );
+
+        // Shared-storage symlink alias to agy01
+        const agyAlias = join(root, 'agy-alias');
+        await symlink(agyDirs[0]!, agyAlias);
+        configs.push({
+          profileId: 'agy-alias',
+          label: 'AGY Alias',
+          agentType: 'antigravity',
+          defaultProvider: 'Google',
+          profileDir: agyAlias,
+        });
+
+        // 1 Claude profile with recent JSONL session (no stats-cache -> recent-sessions)
+        const claudeDir = join(root, 'claude-main');
+        await mkdir(join(claudeDir, 'projects', 'proj-1'), { recursive: true });
+        await writeFile(
+          join(claudeDir, 'projects', 'proj-1', '11111111-1111-1111-1111-111111111111.jsonl'),
+          JSON.stringify({ message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 400, output_tokens: 150 } } }) + '\n',
+        );
+        configs.push({
+          profileId: 'claude-code',
+          label: 'Claude Code',
+          agentType: 'claude',
+          provider: 'Anthropic',
+          profileDir: claudeDir,
+        });
+
+        // Verify loadStatusRecordCache enumerates directory once regardless of profile count
+        const scan = loadStatusRecordCache(agyStatusDir, STATUS_LINE_READABLE_VERSIONS, now);
+        assert.equal(scan.stats.dirEnumerations, 1);
+        assert.ok(scan.stats.recordsRead >= 19);
+        assert.ok(scan.stats.bytesRead > 0);
+
+        const collector = new AgentsUsageCollector({
+          configs,
+          cacheTtlMs: 0,
+          antigravityStatusDir: agyStatusDir,
+          claudeStatusDir,
+        });
+        const snap = await collector.getSnapshot(true);
+
+        assert.equal(snap.aggregated.totalProfiles, 8);
+        assert.equal(snap.aggregated.scopeBreakdown?.recentSessionTokens, 550);
+        assert.equal(snap.aggregated.scopeBreakdown?.sessionTokens, 0);
+        assert.equal(snap.aggregated.scopeBreakdown?.latestTurnTokens, 6 * 125);
+        assert.equal(snap.aggregated.scopeBreakdown?.hasMixedScopes, true);
+        const aliasProfile = snap.profiles.find((p) => p.profileId === 'agy-alias');
+        assert.equal(aliasProfile?.isSharedStorage, true);
+        // Total tokens excludes agy-alias duplicate
+        assert.equal(snap.aggregated.totalTokens, 6 * 125 + 550);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     });
   });
 });

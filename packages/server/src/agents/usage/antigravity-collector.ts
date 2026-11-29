@@ -34,22 +34,24 @@ import {
 } from '../antigravity/statusline-script.js';
 import {
   filterActiveAccountRecords,
+  hasAgyConversationInProfile,
+  loadStatusRecordCache,
   matchStatusRecordAttribution,
   partitionQuotaWindows,
   profileHomeHashes,
   type AttributedRecordEntry,
+  type PreloadedStatusDirectory,
 } from './attribution.js';
 import type { DiscoveredProfile } from './discovery.js';
 
 const MAX_STATUS_FILES = 200;
-const STATUS_MAX_BYTES = 64 * 1024;
-const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 
 export interface AntigravityCollectionOptions {
   readonly statusDir?: string;
   readonly integrationsPath?: string;
   readonly siblingProfileIds?: ReadonlySet<string>;
   readonly otherProfileDirs?: readonly string[];
+  readonly preloadedDirectory?: PreloadedStatusDirectory;
   readonly nowMs?: number;
 }
 
@@ -106,53 +108,51 @@ export function readAgySettings(profileDir: string): {
   return { model: null, statusLineState: 'missing', settingsFound: false };
 }
 
-/** Verifies whether an untagged legacy statusline conversationId belongs to this AGY profile on disk. */
-function hasAgyConversationInProfile(profileDir: string, conversationId: string): boolean {
-  const idLower = conversationId.toLowerCase();
-  const baseDirs = [
-    path.join(profileDir, '.gemini', 'antigravity-cli'),
-    profileDir,
-  ];
-  for (const base of baseDirs) {
-    if (fs.existsSync(path.join(base, 'brain', idLower))) return true;
-    if (fs.existsSync(path.join(base, 'conversations', `${idLower}.pb`))) return true;
-    if (fs.existsSync(path.join(base, 'conversations', idLower))) return true;
-  }
-  return false;
-}
-
 function extractTokensFromStatusRecord(record: Record<string, unknown>): TokenUsageMetrics | null {
   const ctxWin = asRecord(record['contextWindow']);
   const currentCtx = ctxWin ? asRecord(ctxWin['currentUsage']) : null;
   const legacyCurrent = asRecord(record['current']);
 
-  const inputTokens =
-    num(ctxWin?.['totalInputTokens']) ??
-    num(currentCtx?.['inputTokens']) ??
-    num(record['totalInputTokens']) ??
-    num(legacyCurrent?.['inputTokens']);
-  const outputTokens =
-    num(ctxWin?.['totalOutputTokens']) ??
-    num(currentCtx?.['outputTokens']) ??
-    num(record['totalOutputTokens']) ??
-    num(legacyCurrent?.['outputTokens']);
-  const cachedTokens =
-    (num(currentCtx?.['cacheReadInputTokens']) ?? num(legacyCurrent?.['cacheReadInputTokens']) ?? 0) +
-    (num(currentCtx?.['cacheCreationInputTokens']) ?? num(legacyCurrent?.['cacheCreationInputTokens']) ?? 0);
+  // Prefer single-request currentUsage fields so input, output, and cache belong to one request.
+  const curSource = currentCtx ?? legacyCurrent;
+  if (curSource) {
+    const curIn = num(curSource['inputTokens']);
+    const curOut = num(curSource['outputTokens']);
+    if (curIn !== null || curOut !== null) {
+      const inVal = Math.max(0, curIn ?? 0);
+      const outVal = Math.max(0, curOut ?? 0);
+      const cachedVal =
+        Math.max(0, num(curSource['cacheReadInputTokens']) ?? 0) +
+        Math.max(0, num(curSource['cacheCreationInputTokens']) ?? 0);
+      const total = inVal + outVal + cachedVal;
+      return {
+        status: total === 0 ? 'zero' : 'available',
+        inputTokens: inVal,
+        outputTokens: outVal,
+        cachedInputTokens: cachedVal > 0 ? cachedVal : undefined,
+        totalTokens: total,
+        scope: 'latest-turn',
+      };
+    }
+  }
 
-  if (inputTokens === null && outputTokens === null) return null;
+  // Fallback when currentUsage is absent: report contextWindow totals individually without
+  // mixing single-request cache fields or fabricating a combined sum across uncertain windows.
+  const winIn = num(ctxWin?.['totalInputTokens']) ?? num(record['totalInputTokens']);
+  const winOut = num(ctxWin?.['totalOutputTokens']) ?? num(record['totalOutputTokens']);
+  if (winIn !== null || winOut !== null) {
+    const inVal = winIn !== null ? Math.max(0, winIn) : undefined;
+    const outVal = winOut !== null ? Math.max(0, winOut) : undefined;
+    const isZero = (inVal ?? 0) === 0 && (outVal ?? 0) === 0;
+    return {
+      status: isZero ? 'zero' : 'available',
+      inputTokens: inVal,
+      outputTokens: outVal,
+      scope: 'session-total',
+    };
+  }
 
-  const inVal = Math.max(0, inputTokens ?? 0);
-  const outVal = Math.max(0, outputTokens ?? 0);
-  const total = inVal + outVal + Math.max(0, cachedTokens);
-  return {
-    status: total === 0 ? 'zero' : 'available',
-    inputTokens: inVal,
-    outputTokens: outVal,
-    cachedInputTokens: cachedTokens > 0 ? cachedTokens : undefined,
-    totalTokens: total,
-    scope: 'latest-turn',
-  };
+  return null;
 }
 
 interface AttributedAgyStatus {
@@ -182,52 +182,33 @@ export function readAgyStatusLineForProfile(
 
   const dir = options.statusDir ?? agentStatusDir('antigravity');
   const nowMs = options.nowMs ?? Date.now();
-  if (!fs.existsSync(dir)) return empty;
+  const directory =
+    options.preloadedDirectory ??
+    loadStatusRecordCache(dir, STATUS_LINE_READABLE_VERSIONS, nowMs, MAX_STATUS_FILES);
+
+  if (directory.records.length === 0) return empty;
 
   try {
-    const entries = fs.readdirSync(dir)
-      .filter((name) => name.endsWith('.json') && !name.endsWith('.tmp'));
-    const dated: { filePath: string; mtimeMs: number }[] = [];
-    for (const name of entries) {
-      const filePath = path.join(dir, name);
-      try {
-        const st = fs.statSync(filePath);
-        if (!st.isFile() || st.size === 0 || st.size > STATUS_MAX_BYTES) continue;
-        if (nowMs - st.mtimeMs > STATUS_MAX_AGE_MS) continue;
-        dated.push({ filePath, mtimeMs: st.mtimeMs });
-      } catch {
-        // Ignore transient or unreadable files.
-      }
-    }
-    dated.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const bounded = dated.slice(0, MAX_STATUS_FILES);
-
     const hashes = profileHomeHashes(profile);
     const candidateEntries: AttributedRecordEntry[] = [];
 
-    for (const entry of bounded) {
-      try {
-        const parsed = asRecord(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')));
-        if (parsed === null) continue;
-        if (typeof parsed['v'] !== 'number' || !STATUS_LINE_READABLE_VERSIONS.includes(parsed['v'])) continue;
-        const convId = typeof parsed['conversationId'] === 'string' ? parsed['conversationId'] : '';
-        if (!convId) continue;
+    for (const entry of directory.records) {
+      const parsed = entry.record;
+      const convId = typeof parsed['conversationId'] === 'string' ? parsed['conversationId'] : '';
+      if (!convId) continue;
 
-        const decision = matchStatusRecordAttribution(parsed, profile, hashes, options.siblingProfileIds);
-        if (decision === 'mismatched') continue;
-        if (decision === 'legacy-untagged') {
-          if (!hasAgyConversationInProfile(profile.profileDir, convId)) continue;
-          const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
-            hasAgyConversationInProfile(otherDir, convId),
-          );
-          if (claimedElsewhere) continue;
-        }
-
-        const recordAt = num(parsed['at']) ?? entry.mtimeMs;
-        candidateEntries.push({ record: parsed, recordAt });
-      } catch {
-        // Ignore corrupted or partial statusline JSON.
+      const decision = matchStatusRecordAttribution(parsed, profile, hashes, options.siblingProfileIds);
+      if (decision === 'mismatched') continue;
+      if (decision === 'legacy-untagged') {
+        if (!hasAgyConversationInProfile(profile.profileDir, convId)) continue;
+        const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
+          hasAgyConversationInProfile(otherDir, convId),
+        );
+        if (claimedElsewhere) continue;
       }
+
+      const recordAt = num(parsed['at']) ?? entry.mtimeMs;
+      candidateEntries.push({ record: parsed, recordAt });
     }
 
     candidateEntries.sort((a, b) => b.recordAt - a.recordAt);

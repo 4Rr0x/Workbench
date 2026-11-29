@@ -8,6 +8,8 @@
 
 import type {
   AgentProfileUsage,
+  TokenScope,
+  TokenScopeBreakdown,
   TokenUsageMetrics,
   WindowUtilization,
 } from '@anvilary/workbench-shared';
@@ -210,23 +212,166 @@ export function formatTokenScope(
   }
 }
 
-/** Summarizes token scope label across a group of profiles when consistent. */
+function labelForTokenScope(
+  scope: TokenScope,
+  customT?: TranslateFn,
+): string {
+  switch (scope) {
+    case 'latest-turn':
+      return callTranslate(customT, 'usage.scope.latestTurn');
+    case 'session-total':
+      return callTranslate(customT, 'usage.scope.sessionTotal');
+    case 'recent-sessions':
+      return callTranslate(customT, 'usage.scope.recentSample');
+    case 'account-cache':
+      return callTranslate(customT, 'usage.scope.accountCache');
+  }
+}
+
+export interface GroupTokenSummary {
+  readonly scopeTotals: ReadonlyMap<TokenScope, number>;
+  readonly legacyUnscopedTotal: number | null;
+}
+
+/**
+ * Aggregates family-level token totals strictly per scope while excluding shared-storage aliases
+ * (`isSharedStorage === true`) so aliased directories are never double-counted and incompatible
+ * measurement scopes (e.g. `recent-sessions` vs `session-total`) are never merged.
+ */
+export function summarizeGroupTokens(profiles: readonly AgentProfileUsage[]): GroupTokenSummary {
+  const scopeTotals = new Map<TokenScope, number>();
+  let legacyUnscopedTotal: number | null = null;
+
+  for (const p of profiles) {
+    if (p.isSharedStorage) continue;
+    if (!p.tokens) continue;
+    const status = p.tokens.status;
+    if (status !== 'available' && status !== 'zero' && status !== undefined) continue;
+    if (typeof p.tokens.totalTokens !== 'number' || !Number.isFinite(p.tokens.totalTokens)) continue;
+
+    if (p.tokens.scope) {
+      scopeTotals.set(
+        p.tokens.scope,
+        (scopeTotals.get(p.tokens.scope) ?? 0) + p.tokens.totalTokens,
+      );
+    } else {
+      legacyUnscopedTotal = (legacyUnscopedTotal ?? 0) + p.tokens.totalTokens;
+    }
+  }
+
+  return { scopeTotals, legacyUnscopedTotal };
+}
+
+/** Summarizes token scope label across non-shared profiles when strictly homogeneous. */
 export function formatGroupScopeTag(
   profiles: readonly AgentProfileUsage[],
   customT?: TranslateFn,
 ): string | null {
-  const scopes = new Set<string>();
-  for (const p of profiles) {
-    if (p.tokens && (p.tokens.status === 'available' || p.tokens.status === 'zero')) {
-      if (p.tokens.scope) scopes.add(p.tokens.scope);
-    }
+  const { scopeTotals, legacyUnscopedTotal } = summarizeGroupTokens(profiles);
+  if (legacyUnscopedTotal !== null || scopeTotals.size !== 1) return null;
+  const only = [...scopeTotals.keys()][0]!;
+  return labelForTokenScope(only, customT);
+}
+
+/**
+ * Formats a provider family header summary without combining incompatible token scopes or
+ * double-counting shared-storage profiles.
+ */
+export function formatGroupStats(
+  profiles: readonly AgentProfileUsage[],
+  availableCount: number,
+  customT?: TranslateFn,
+): string {
+  const { scopeTotals, legacyUnscopedTotal } = summarizeGroupTokens(profiles);
+  const scopeOrder: TokenScope[] = [
+    'account-cache',
+    'session-total',
+    'recent-sessions',
+    'latest-turn',
+  ];
+
+  if (scopeTotals.size === 1 && legacyUnscopedTotal === null) {
+    const [scope, total] = [...scopeTotals.entries()][0]!;
+    return callTranslate(customT, 'usage.groupStatsScoped', {
+      available: availableCount,
+      tokens: formatTokens(total),
+      scope: labelForTokenScope(scope, customT),
+    });
   }
-  if (scopes.size !== 1) return null;
-  const only = [...scopes][0]!;
-  if (only === 'latest-turn') return callTranslate(customT, 'usage.scope.latestTurn');
-  if (only === 'session-total') return callTranslate(customT, 'usage.scope.sessionTotal');
-  if (only === 'account-cache') return callTranslate(customT, 'usage.scope.accountCache');
-  return null;
+
+  if (scopeTotals.size === 0 && legacyUnscopedTotal !== null) {
+    return callTranslate(customT, 'usage.groupStats', {
+      available: availableCount,
+      tokens: formatTokens(legacyUnscopedTotal),
+    });
+  }
+
+  const parts: string[] = [];
+  for (const scope of scopeOrder) {
+    const total = scopeTotals.get(scope);
+    if (total === undefined) continue;
+    if (scopeTotals.size > 1 && total === 0) continue;
+    parts.push(
+      callTranslate(customT, 'usage.groupScopeTokenPart', {
+        tokens: formatTokens(total),
+        scope: labelForTokenScope(scope, customT),
+      }),
+    );
+  }
+  if (legacyUnscopedTotal !== null && legacyUnscopedTotal > 0) {
+    parts.push(formatTokens(legacyUnscopedTotal));
+  }
+
+  const head = callTranslate(customT, 'usage.groupAvailableOnly', { available: availableCount });
+  return parts.length > 0 ? `${head} · ${parts.join(' · ')}` : head;
+}
+
+export interface ScopedSummaryRow {
+  readonly key: 'account' | 'session' | 'recent' | 'turn';
+  readonly label: string;
+  readonly tokens: number;
+}
+
+/**
+ * Builds distinct scope rows when aggregated telemetry spans multiple incompatible scopes
+ * so mixed scopes (e.g. account cache vs session rollouts vs latest turn) are never presented
+ * as one combined headline sum.
+ */
+export function buildSeparatedScopeSummaries(
+  breakdown: TokenScopeBreakdown | undefined | null,
+  customT?: TranslateFn,
+): ScopedSummaryRow[] {
+  if (!breakdown || !breakdown.hasMixedScopes) return [];
+  const rows: ScopedSummaryRow[] = [];
+  if (breakdown.accountTokens > 0) {
+    rows.push({
+      key: 'account',
+      label: callTranslate(customT, 'usage.scope.accountCache'),
+      tokens: breakdown.accountTokens,
+    });
+  }
+  if (breakdown.sessionTokens > 0) {
+    rows.push({
+      key: 'session',
+      label: callTranslate(customT, 'usage.scope.sessionTotal'),
+      tokens: breakdown.sessionTokens,
+    });
+  }
+  if ((breakdown.recentSessionTokens ?? 0) > 0) {
+    rows.push({
+      key: 'recent',
+      label: callTranslate(customT, 'usage.scope.recentSample'),
+      tokens: breakdown.recentSessionTokens!,
+    });
+  }
+  if (breakdown.latestTurnTokens > 0) {
+    rows.push({
+      key: 'turn',
+      label: callTranslate(customT, 'usage.scope.latestTurn'),
+      tokens: breakdown.latestTurnTokens,
+    });
+  }
+  return rows;
 }
 
 /** Maps machine statusReason to localized user-friendly guidance. */

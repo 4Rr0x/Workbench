@@ -180,11 +180,34 @@ function makeSnapshot(nowMs, profiles) {
   let totalTokens = 0;
   let totalInput = 0;
   let totalOutput = 0;
+  let accountTokens = 0;
+  let sessionTokens = 0;
+  let recentSessionTokens = 0;
+  let latestTurnTokens = 0;
+  const scopes = new Set();
   for (const p of profiles) {
+    if (p.isSharedStorage) continue;
     if (p.tokens?.totalTokens) totalTokens += p.tokens.totalTokens;
     if (p.tokens?.inputTokens) totalInput += p.tokens.inputTokens;
     if (p.tokens?.outputTokens) totalOutput += p.tokens.outputTokens;
+    if (p.tokens?.scope && typeof p.tokens.totalTokens === 'number') {
+      scopes.add(p.tokens.scope);
+      if (p.tokens.scope === 'account-cache') accountTokens += p.tokens.totalTokens;
+      else if (p.tokens.scope === 'session-total') sessionTokens += p.tokens.totalTokens;
+      else if (p.tokens.scope === 'recent-sessions') recentSessionTokens += p.tokens.totalTokens;
+      else if (p.tokens.scope === 'latest-turn') latestTurnTokens += p.tokens.totalTokens;
+    }
   }
+  const scopeBreakdown =
+    scopes.size > 0
+      ? {
+          accountTokens,
+          sessionTokens,
+          recentSessionTokens: recentSessionTokens > 0 ? recentSessionTokens : undefined,
+          latestTurnTokens,
+          hasMixedScopes: scopes.size > 1,
+        }
+      : undefined;
   return {
     aggregated: {
       totalProfiles: profiles.length,
@@ -195,6 +218,7 @@ function makeSnapshot(nowMs, profiles) {
       totalOutputTokens: totalOutput,
       totalCachedTokens: 0,
       totalCostUSD: 12.3,
+      scopeBreakdown,
       lastRefresh: nowMs,
       status: 'ok',
     },
@@ -441,7 +465,7 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
       observedAt: now,
       fiveHourUtilization: { status: 'available', usedPercent: 32, windowMinutes: 300, resetsInSeconds: 52 * 60 },
       weeklyUtilization: { status: 'available', usedPercent: 74, windowMinutes: 10080, resetsInSeconds: 3 * 3600 + 15 * 60 },
-      tokens: { status: 'available', totalTokens: 8250000, inputTokens: 6000000, outputTokens: 2250000, cachedInputTokens: 1500000, reasoningOutputTokens: 450000 },
+      tokens: { status: 'available', totalTokens: 8250000, inputTokens: 6000000, outputTokens: 2250000, cachedInputTokens: 1500000, reasoningOutputTokens: 450000, scope: 'session-total' },
       cost: { status: 'available', amount: 12.3, currency: 'USD' },
     },
     {
@@ -458,7 +482,7 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
       observedAt: now,
       fiveHourUtilization: { status: 'zero', usedPercent: 0, windowMinutes: 300, resetsInSeconds: 4 * 3600 },
       weeklyUtilization: { status: 'available', usedPercent: 48, windowMinutes: 10080, resetsAt: now + 26 * 3600_000 },
-      tokens: { status: 'available', totalTokens: 1450000, inputTokens: 1050000, outputTokens: 400000 },
+      tokens: { status: 'available', totalTokens: 1450000, inputTokens: 1050000, outputTokens: 400000, scope: 'session-total' },
       cost: { status: 'unsupported' },
     },
   ];
@@ -589,10 +613,12 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
   await page.locator('.agents-usage-refresh-btn').click();
   await deliver(multiProviderProfiles);
 
-  // Screenshot 7: Multiple providers + custom quota windows, model vendor tag, token scope, and statusline setup modal
+  // Screenshot 7: Multiple providers + custom quota windows, model vendor tag, separated mixed-scope summary, and statusline setup modal
   const multiText = await page.locator('.agents-usage-view').innerText();
   assert.ok(multiText.includes('Model: Anthropic') && multiText.includes('claude-daily') && multiText.includes('Latest turn'));
   assert.ok(multiText.includes('120 newer sessions not added'));
+  assert.equal(await page.locator('.summary-scope-row').count(), 3, 'Mixed scopes render separated summary rows instead of one combined total');
+  assert.ok(multiText.includes('Separated by measurement scope') && !multiText.includes('14.76M'), 'Mixed scopes must never be presented as combined 14.76M headline');
   await page.screenshot({ path: path.join(artifactDir, '07-multiple-providers.png'), fullPage: true });
 
   // Open existing StatusLineDialog directly from Settings > Usage CTA

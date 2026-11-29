@@ -134,6 +134,7 @@ export interface ProviderUsageSummary {
 export interface TokenScopeBreakdown {
   readonly accountTokens: number;
   readonly sessionTokens: number;
+  readonly recentSessionTokens?: number;
   readonly latestTurnTokens: number;
   readonly hasMixedScopes: boolean;
 }

@@ -3,12 +3,14 @@ import { test } from 'node:test';
 import {
   QUOTA_CRITICAL_THRESHOLD,
   QUOTA_ELEVATED_THRESHOLD,
+  buildSeparatedScopeSummaries,
   computeQuotaDisplay,
   computeQuotaFillClass,
   computeQuotaSeverity,
   filterProfiles,
   formatExactNumber,
   formatGroupScopeTag,
+  formatGroupStats,
   formatPath,
   formatReset,
   formatResetCountdown,
@@ -18,6 +20,7 @@ import {
   getProfileFamily,
   resolveResetTimestamp,
   selectProfileQuotaWindows,
+  summarizeGroupTokens,
 } from '../../../src/features/agents/usage-format.ts';
 import {
   USAGE_REFRESH_INTERVAL_MS,
@@ -272,4 +275,101 @@ test('selectProfileQuotaWindows merges extra windows without duplicating 5h or w
   assert.equal(legacyItems.length, 2);
   assert.equal(legacyItems[1].window.status, 'unavailable');
   assert.equal(formatGroupScopeTag([{ profileId: 'legacy-claude', label: 'Claude', provider: 'Anthropic' }], tr), null);
+});
+
+test('F3/F4: usage summary helpers separate mixed scopes, deduplicate shared storage, and keep unsummed fallback metrics', () => {
+  const tr = (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k);
+
+  // 1. Mixed-scope breakdown never encourages displaying a single combined number
+  const mixedRows = buildSeparatedScopeSummaries(
+    {
+      accountTokens: 5_640_000_000,
+      sessionTokens: 12_000_000,
+      recentSessionTokens: 550,
+      latestTurnTokens: 7_600,
+      hasMixedScopes: true,
+    },
+    tr,
+  );
+  assert.deepEqual(
+    mixedRows.map((r) => [r.key, r.tokens]),
+    [
+      ['account', 5_640_000_000],
+      ['session', 12_000_000],
+      ['recent', 550],
+      ['turn', 7_600],
+    ],
+  );
+  // Homogeneous single scope leaves primary headline summary intact
+  assert.deepEqual(
+    buildSeparatedScopeSummaries(
+      { accountTokens: 0, sessionTokens: 8_250_000, latestTurnTokens: 0, hasMixedScopes: false },
+      tr,
+    ),
+    [],
+  );
+
+  // 2. Family header deduplicates shared-storage profiles (`isSharedStorage: true`)
+  const claudeGroup = [
+    {
+      profileId: 'claude-code',
+      label: 'Claude Code',
+      provider: 'Anthropic',
+      isSharedStorage: false,
+      tokens: { status: 'available', totalTokens: 1_000_000, scope: 'account-cache' },
+    },
+    {
+      profileId: 'claude-alias',
+      label: 'Claude Alias',
+      provider: 'Anthropic',
+      isSharedStorage: true,
+      tokens: { status: 'available', totalTokens: 1_000_000, scope: 'account-cache' },
+    },
+  ];
+  const dedupedSummary = summarizeGroupTokens(claudeGroup);
+  assert.equal(dedupedSummary.scopeTotals.get('account-cache'), 1_000_000);
+  assert.ok(formatGroupStats(claudeGroup, 2, tr).includes('"tokens":"1.00M"'));
+
+  // 3. `recent-sessions` and `session-total` inside the same group are NEVER merged into one sum
+  const mixedFamilyGroup = [
+    {
+      profileId: 'claude-01',
+      label: 'Claude 01',
+      provider: 'Anthropic',
+      isSharedStorage: false,
+      tokens: { status: 'available', totalTokens: 500_000, scope: 'account-cache' },
+    },
+    {
+      profileId: 'claude-02',
+      label: 'Claude 02',
+      provider: 'Anthropic',
+      isSharedStorage: false,
+      tokens: { status: 'available', totalTokens: 20_000, scope: 'recent-sessions', sessionsSampled: 2 },
+    },
+    {
+      profileId: 'claude-03',
+      label: 'Claude 03',
+      provider: 'Anthropic',
+      isSharedStorage: false,
+      tokens: { status: 'available', totalTokens: 30_000, scope: 'session-total' },
+    },
+  ];
+  const mixedStatsText = formatGroupStats(mixedFamilyGroup, 3, tr);
+  assert.ok(mixedStatsText.includes('"tokens":"500.0k"'));
+  assert.ok(mixedStatsText.includes('"tokens":"20.0k"'));
+  assert.ok(mixedStatsText.includes('"tokens":"30.0k"'));
+  assert.ok(!mixedStatsText.includes('550.0k'), 'Distinct scopes must never be added into 550.0k');
+
+  // 4. AGY fallback without `totalTokens` (`inputTokens`/`outputTokens` only) does not fabricate a sum
+  const fallbackOnly = summarizeGroupTokens([
+    {
+      profileId: 'agy-fallback',
+      label: 'AGY Fallback',
+      provider: 'Google',
+      isSharedStorage: false,
+      tokens: { status: 'available', inputTokens: 900, outputTokens: 100, scope: 'session-total' },
+    },
+  ]);
+  assert.equal(fallbackOnly.scopeTotals.size, 0);
+  assert.equal(fallbackOnly.legacyUnscopedTotal, null);
 });

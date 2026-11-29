@@ -31,15 +31,16 @@ import {
   claudeStatusLineScriptPath,
 } from '../claude-code/statusline-script.js';
 import {
+  filterActiveAccountRecords,
+  hasClaudeSessionInProfile,
+  loadStatusRecordCache,
   matchStatusRecordAttribution,
   partitionQuotaWindows,
   profileHomeHashes,
+  type PreloadedStatusDirectory,
 } from './attribution.js';
 import type { DiscoveredProfile } from './discovery.js';
 
-const MAX_STATUS_FILES = 200;
-const STATUS_MAX_BYTES = 64 * 1024;
-const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 const MAX_PROJECT_DIRS = 128;
 const MAX_RECENT_JSONL_SESSIONS = 4;
 const JSONL_TAIL_MAX_BYTES = 64 * 1024;
@@ -50,6 +51,7 @@ export interface ClaudeCollectionOptions {
   readonly integrationsPath?: string;
   readonly siblingProfileIds?: ReadonlySet<string>;
   readonly otherProfileDirs?: readonly string[];
+  readonly preloadedDirectory?: PreloadedStatusDirectory;
   readonly nowMs?: number;
 }
 
@@ -376,97 +378,68 @@ export function readClaudeStatusLineLimits(
     hasAnyRecord: false,
   };
 
-  const dir = options.statusDir ?? agentStatusDir('claude-code');
   const nowMs = options.nowMs ?? Date.now();
-  if (!fs.existsSync(dir)) return empty;
+  const directory =
+    options.preloadedDirectory ??
+    loadStatusRecordCache(
+      options.statusDir ?? agentStatusDir('claude-code'),
+      CLAUDE_STATUS_LINE_READABLE_VERSIONS,
+      nowMs,
+    );
 
-  try {
-    const entries = fs.readdirSync(dir)
-      .filter((name) => name.endsWith('.json') && !name.endsWith('.tmp'));
-    const dated: { filePath: string; mtimeMs: number }[] = [];
-    for (const name of entries) {
-      const filePath = path.join(dir, name);
-      try {
-        const st = fs.statSync(filePath);
-        if (!st.isFile() || st.size === 0 || st.size > STATUS_MAX_BYTES) continue;
-        if (nowMs - st.mtimeMs > STATUS_MAX_AGE_MS) continue;
-        dated.push({ filePath, mtimeMs: st.mtimeMs });
-      } catch {
-        // Ignore transient stat failure.
-      }
-    }
-    dated.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const bounded = dated.slice(0, MAX_STATUS_FILES);
+  if (directory.records.length === 0) return empty;
 
-    const profileHashes = profile ? profileHomeHashes(profile) : null;
-    let mergedWindows: PlanLimitWindow[] = [];
-    let latestObserved = 0;
-    let hasAnyRecord = false;
+  const profileHashes = profile ? profileHomeHashes(profile) : null;
+  const matched: { record: Record<string, unknown>; recordAt: number }[] = [];
 
-    for (const entry of bounded) {
-      try {
-        const parsed = asRecord(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')));
-        if (parsed === null) continue;
-        if (
-          typeof parsed['v'] !== 'number' ||
-          !CLAUDE_STATUS_LINE_READABLE_VERSIONS.includes(parsed['v'])
-        ) {
-          continue;
-        }
-
-function hasClaudeSessionInProfile(profileDir: string, sessionId: string): boolean {
-  const projectsDir = path.join(profileDir, 'projects');
-  if (!fs.existsSync(projectsDir)) return false;
-  const filename = `${sessionId.toLowerCase()}.jsonl`;
-  try {
-    for (const folder of fs.readdirSync(projectsDir).slice(0, MAX_PROJECT_DIRS)) {
-      if (fs.existsSync(path.join(projectsDir, folder, filename))) return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-        if (profile && profileHashes) {
-          const decision = matchStatusRecordAttribution(parsed, profile, profileHashes, options.siblingProfileIds);
-          if (decision === 'mismatched') continue;
-          if (decision === 'legacy-untagged') {
-            const sid = typeof parsed['sessionId'] === 'string' ? parsed['sessionId'].toLowerCase() : '';
-            if (!sid || !sessionIds?.has(sid)) continue;
-            const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
-              hasClaudeSessionInProfile(otherDir, sid),
-            );
-            if (claimedElsewhere) continue;
-          }
-        }
-
-        hasAnyRecord = true;
-        const recordAt = num(parsed['at']) ?? entry.mtimeMs;
-        latestObserved = Math.max(latestObserved, recordAt);
-        const windows = planWindowsOfRecord(parsed);
-        if (windows && windows.length > 0) {
-          mergedWindows = mergePlanLimitWindows(mergedWindows, windows);
-        }
-      } catch {
-        // Ignore corrupted JSON record.
+  for (const entry of directory.records) {
+    const parsed = entry.record;
+    if (profile && profileHashes) {
+      const decision = matchStatusRecordAttribution(
+        parsed,
+        profile,
+        profileHashes,
+        options.siblingProfileIds,
+      );
+      if (decision === 'mismatched') continue;
+      if (decision === 'legacy-untagged') {
+        const sid = typeof parsed['sessionId'] === 'string' ? parsed['sessionId'].toLowerCase() : '';
+        if (!sid || !sessionIds?.has(sid)) continue;
+        const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
+          hasClaudeSessionInProfile(otherDir, sid),
+        );
+        if (claimedElsewhere) continue;
       }
     }
 
-    if (!hasAnyRecord) return empty;
-
-    const partitioned = partitionQuotaWindows(mergedWindows, nowMs);
-    const latestWindowObs = mergedWindows.reduce((max, w) => Math.max(max, w.observedAt), 0);
-    return {
-      fiveHour: partitioned.fiveHour,
-      weekly: partitioned.weekly,
-      quotaWindows: partitioned.allWindows,
-      observedAt: Math.max(latestObserved, latestWindowObs) || null,
-      hasAnyRecord: true,
-    };
-  } catch {
-    return empty;
+    const recordAt = num(parsed['at']) ?? entry.mtimeMs;
+    matched.push({ record: parsed, recordAt });
   }
+
+  matched.sort((a, b) => b.recordAt - a.recordAt);
+  const activeRecords = filterActiveAccountRecords(matched);
+  if (activeRecords.length === 0) return empty;
+
+  let mergedWindows: PlanLimitWindow[] = [];
+  let latestObserved = 0;
+
+  for (const entry of activeRecords) {
+    latestObserved = Math.max(latestObserved, entry.recordAt);
+    const windows = planWindowsOfRecord(entry.record);
+    if (windows && windows.length > 0) {
+      mergedWindows = mergePlanLimitWindows(mergedWindows, windows);
+    }
+  }
+
+  const partitioned = partitionQuotaWindows(mergedWindows, nowMs);
+  const latestWindowObs = mergedWindows.reduce((max, w) => Math.max(max, w.observedAt), 0);
+  return {
+    fiveHour: partitioned.fiveHour,
+    weekly: partitioned.weekly,
+    quotaWindows: partitioned.allWindows,
+    observedAt: Math.max(latestObserved, latestWindowObs) || null,
+    hasAnyRecord: true,
+  };
 }
 
 function resolveClaudeStatusReason(

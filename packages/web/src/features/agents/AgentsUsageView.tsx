@@ -18,11 +18,12 @@ import { StatusLineDialog } from '../conversation/StatusLineDialog.js';
 import type { UsageConnectionLike } from './useAgentsUsage.js';
 import { useAgentsUsage } from './useAgentsUsage.js';
 import {
+  buildSeparatedScopeSummaries,
   computeQuotaDisplay,
   computeQuotaFillClass,
   filterProfiles,
   formatExactNumber,
-  formatGroupScopeTag,
+  formatGroupStats,
   formatPath,
   formatReset,
   formatResetCountdown,
@@ -102,25 +103,29 @@ export function AgentsUsageView({ connection, remoteClient = false }: AgentsUsag
     const families: Array<'Codex' | 'AGY' | 'Claude' | 'Other'> = ['Codex', 'AGY', 'Claude'];
     const groups: Record<
       string,
-      { family: string; profiles: AgentProfileUsage[]; totalTokens: number }
+      { family: string; profiles: AgentProfileUsage[] }
     > = {
-      Codex: { family: 'Codex', profiles: [], totalTokens: 0 },
-      AGY: { family: 'AGY', profiles: [], totalTokens: 0 },
-      Claude: { family: 'Claude', profiles: [], totalTokens: 0 },
+      Codex: { family: 'Codex', profiles: [] },
+      AGY: { family: 'AGY', profiles: [] },
+      Claude: { family: 'Claude', profiles: [] },
     };
 
     for (const p of profiles) {
       const fam = getProfileFamily(p);
       if (!groups[fam]) {
-        groups[fam] = { family: fam, profiles: [], totalTokens: 0 };
+        groups[fam] = { family: fam, profiles: [] };
         families.push(fam);
       }
       groups[fam]!.profiles.push(p);
-      groups[fam]!.totalTokens += p.tokens?.totalTokens ?? 0;
     }
 
     return families.map((fam) => groups[fam]!).filter((g) => g.profiles.length > 0);
   }, [profiles]);
+
+  const separatedScopeRows = useMemo(
+    () => buildSeparatedScopeSummaries(snapshot?.aggregated.scopeBreakdown),
+    [snapshot?.aggregated.scopeBreakdown],
+  );
 
   const activeSetupProfile = useMemo(() => {
     if (!activeSetupProfileId || !snapshot) return null;
@@ -227,26 +232,41 @@ export function AgentsUsageView({ connection, remoteClient = false }: AgentsUsag
 
             <div className="agents-usage-summary-card">
               <span className="summary-label">{t('usage.summary.recordedTokens')}</span>
-              <div className="summary-value value-highlight">
-                {formatTokens(snapshot.aggregated.totalTokens)}
-              </div>
-              <span
-                className="summary-sub"
-                title={formatExactNumber(snapshot.aggregated.totalTokens)}
-              >
-                {snapshot.aggregated.scopeBreakdown?.hasMixedScopes
-                  ? t('usage.summary.mixedScopes', {
-                      account: formatTokens(snapshot.aggregated.scopeBreakdown.accountTokens),
-                      session: formatTokens(snapshot.aggregated.scopeBreakdown.sessionTokens),
-                      turn: formatTokens(snapshot.aggregated.scopeBreakdown.latestTurnTokens),
-                    })
-                  : snapshot.aggregated.totalTokens > 0
-                    ? t('usage.summary.tokensInOut', {
-                        input: formatTokens(snapshot.aggregated.totalInputTokens),
-                        output: formatTokens(snapshot.aggregated.totalOutputTokens),
-                      })
-                    : t('usage.summary.noTokenTelemetry')}
-              </span>
+              {separatedScopeRows.length > 0 ? (
+                <>
+                  <div className="summary-scope-list">
+                    {separatedScopeRows.map((row) => (
+                      <div key={row.key} className="summary-scope-row">
+                        <span className="summary-scope-label">{row.label}</span>
+                        <span
+                          className="summary-scope-value value-highlight"
+                          title={formatExactNumber(row.tokens)}
+                        >
+                          {formatTokens(row.tokens)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <span className="summary-sub">{t('usage.summary.separatedByScope')}</span>
+                </>
+              ) : (
+                <>
+                  <div className="summary-value value-highlight">
+                    {formatTokens(snapshot.aggregated.totalTokens)}
+                  </div>
+                  <span
+                    className="summary-sub"
+                    title={formatExactNumber(snapshot.aggregated.totalTokens)}
+                  >
+                    {snapshot.aggregated.totalTokens > 0
+                      ? t('usage.summary.tokensInOut', {
+                          input: formatTokens(snapshot.aggregated.totalInputTokens),
+                          output: formatTokens(snapshot.aggregated.totalOutputTokens),
+                        })
+                      : t('usage.summary.noTokenTelemetry')}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -332,19 +352,7 @@ export function AgentsUsageView({ connection, remoteClient = false }: AgentsUsag
                         </span>
                       </div>
                       <span className="profile-family-stats">
-                        {(() => {
-                          const groupScope = formatGroupScopeTag(group.profiles);
-                          return groupScope
-                            ? t('usage.groupStatsScoped', {
-                                available: availableCount,
-                                tokens: formatTokens(group.totalTokens),
-                                scope: groupScope,
-                              })
-                            : t('usage.groupStats', {
-                                available: availableCount,
-                                tokens: formatTokens(group.totalTokens),
-                              });
-                        })()}
+                        {formatGroupStats(group.profiles, availableCount)}
                       </span>
                     </button>
 
@@ -430,12 +438,18 @@ function ProfileUsageCard({
   const showCollectionBadge =
     collectionLabel !== null && profile.collectionStatus !== profile.availability;
 
+  const hasTokenNumbers = Boolean(
+    profile.tokens &&
+      (profile.tokens.totalTokens !== undefined ||
+        profile.tokens.inputTokens !== undefined ||
+        profile.tokens.outputTokens !== undefined),
+  );
   const hasTokenData = Boolean(
     profile.tokens &&
       (profile.tokens.status === 'available' ||
         profile.tokens.status === 'zero' ||
         profile.tokens.status === undefined) &&
-      profile.tokens.totalTokens !== undefined,
+      hasTokenNumbers,
   );
   const hasCostData = Boolean(
     profile.cost &&
@@ -564,9 +578,14 @@ function ProfileUsageCard({
           </span>
           <span className="profile-details-preview">
             {hasTokenData
-              ? t('usage.detailsTokensPreview', {
-                  tokens: formatTokens(profile.tokens.totalTokens),
-                })
+              ? profile.tokens.totalTokens !== undefined
+                ? t('usage.detailsTokensPreview', {
+                    tokens: formatTokens(profile.tokens.totalTokens),
+                  })
+                : t('usage.summary.tokensInOut', {
+                    input: formatTokens(profile.tokens.inputTokens),
+                    output: formatTokens(profile.tokens.outputTokens),
+                  })
               : t('usage.detailsNoTokens')}
             {hasCostData ? ` · $${(profile.cost.amount ?? 0).toFixed(2)}` : ''}
           </span>
@@ -692,24 +711,30 @@ function QuotaBar({ label, customTag, window, nowMs, anchorMs }: QuotaBarProps):
 function TokenMetricsRow({ metrics }: { metrics: TokenUsageMetrics }): JSX.Element {
   return (
     <div className="token-metrics-row">
-      <div className="token-stat">
-        <span className="token-stat-label">{t('usage.tokens.total')}</span>
-        <span className="token-stat-val" title={formatExactNumber(metrics.totalTokens)}>
-          {formatTokens(metrics.totalTokens)}
-        </span>
-      </div>
-      <div className="token-stat">
-        <span className="token-stat-label">{t('usage.tokens.input')}</span>
-        <span className="token-stat-val" title={formatExactNumber(metrics.inputTokens)}>
-          {formatTokens(metrics.inputTokens)}
-        </span>
-      </div>
-      <div className="token-stat">
-        <span className="token-stat-label">{t('usage.tokens.output')}</span>
-        <span className="token-stat-val" title={formatExactNumber(metrics.outputTokens)}>
-          {formatTokens(metrics.outputTokens)}
-        </span>
-      </div>
+      {metrics.totalTokens !== undefined && (
+        <div className="token-stat">
+          <span className="token-stat-label">{t('usage.tokens.total')}</span>
+          <span className="token-stat-val" title={formatExactNumber(metrics.totalTokens)}>
+            {formatTokens(metrics.totalTokens)}
+          </span>
+        </div>
+      )}
+      {metrics.inputTokens !== undefined && (
+        <div className="token-stat">
+          <span className="token-stat-label">{t('usage.tokens.input')}</span>
+          <span className="token-stat-val" title={formatExactNumber(metrics.inputTokens)}>
+            {formatTokens(metrics.inputTokens)}
+          </span>
+        </div>
+      )}
+      {metrics.outputTokens !== undefined && (
+        <div className="token-stat">
+          <span className="token-stat-label">{t('usage.tokens.output')}</span>
+          <span className="token-stat-val" title={formatExactNumber(metrics.outputTokens)}>
+            {formatTokens(metrics.outputTokens)}
+          </span>
+        </div>
+      )}
       {metrics.cachedInputTokens !== undefined && metrics.cachedInputTokens > 0 && (
         <div className="token-stat">
           <span className="token-stat-label">{t('usage.tokens.cached')}</span>
