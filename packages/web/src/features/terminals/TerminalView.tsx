@@ -1,29 +1,12 @@
-/**
- * Una terminal enganchada a una pty del servidor.
- *
- * REGLA DURA: aca no se registra ni un solo manejador de teclado propio.
- * Todo lo que teclea el usuario sale por `onData` de xterm y va al pty sin
- * tocar. Es lo unico que garantiza que Esc, Esc Esc, Ctrl+C, Ctrl+R, Ctrl+O,
- * Shift+Tab, las flechas y Alt+V lleguen intactos a la CLI. Los atajos propios
- * de la app viven fuera de este componente. El dedo si tiene manejo propio
- * (§6.25): se convierte en la rueda del mouse, y lo demas lo decide xterm.
- *
- * Una excepcion, y solo en las consolas del pie: Ctrl+V pega (§5.2,
- * `pasteOnCtrlV`). La terminal del agente no la tiene nunca.
- *
- * Este componente NO es duenio del proceso: se engancha a una terminal que ya
- * existe en el servidor y se desengancha al desmontarse. Si el socket se cae y
- * vuelve, se reengancha y repinta con el replay.
- */
-
+/** A renderer attached to an existing PTY. Unmounting detaches without stopping it. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SearchAddon } from '@xterm/addon-search';
-import { Terminal, type IMarker } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import { TerminalOutput } from './terminal-output.js';
 import type { TerminalId } from '@anvilary/workbench-shared';
-import { writeClipboard, readClipboard } from '../../shared/lib/clipboard.js';
+import { readClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
 import { t } from '../../i18n/index.js';
@@ -36,6 +19,13 @@ import {
 import { isDrag, momentumStep, releaseVelocity, wholePixels, type TouchSample } from './touch-scroll.js';
 import { useTerminalHistory } from './useTerminalHistory.js';
 import { readTerminalRestore, rememberTerminalRestore } from './terminal-warm-set.js';
+
+import { TerminalClipboard, type TerminalClipboardNotice } from './terminal-clipboard.js';
+import { cleanHistoryLine, containsTuiMarkers } from './terminal-history-copy.js';
+import { terminalCtrlAPassthrough } from './terminal-shortcut-preference.js';
+import { TerminalContextMenu } from './TerminalContextMenu.js';
+import { TerminalSearchBar } from './TerminalSearchBar.js';
+import { PaneFeedback } from '../panes/PaneFeedback.js';
 
 /** Capacidad del buffer de scrollback activo de xterm (lineas). */
 export const ACTIVE_TERMINAL_SCROLLBACK = 42_000;
@@ -115,28 +105,7 @@ interface TerminalViewProps {
    * del agente la tecla le llega a la CLI tal cual (§5).
    */
   pasteOnCtrlV?: boolean;
-  /**
-   * Atajos de seleccion y copia para la terminal nativa de Agency (Ctrl+A para
-   * seleccionar todo, Ctrl+C para copiar si hay seleccion o interrumpir si no,
-   * Ctrl+Shift+C para copia convencional).
-   */
-  enableAgencyShortcuts?: boolean;
-  /**
-   * Callback invocado cuando la instancia de xterm esta lista o se desmonta.
-   */
   onTerminalInstance?: (terminal: Terminal | null) => void;
-  /**
-   * Notifica fallos al escribir en el portapapeles del sistema.
-   */
-  onClipboardError?: (error: Error) => void;
-  /**
-   * Notifica éxito al escribir en el portapapeles del sistema.
-   */
-  onClipboardSuccess?: (message?: string) => void;
-  /**
-   * Indica si la sesión proviene de un cliente remoto web.
-   */
-  isRemoteClient?: boolean;
   /**
    * Callback invocado cuando el usuario sube al tope del scrollback de xterm.
    */
@@ -149,47 +118,12 @@ interface TerminalViewProps {
    * Habilita el viewport de historial persistente integrado (Lane F).
    */
   enablePersistentHistory?: boolean;
-  /**
-   * Callback invocado al presionar el atajo de buscar en terminal (Ctrl+Shift+F).
-   */
-  onOpenSearch?: () => void;
-  /**
-   * Provee acceso al SearchAddon de la terminal para controladores externos.
-   */
-  onSearchAddon?: (addon: SearchAddon | null) => void;
+
 }
 
 export interface TerminalHistoryHandlers {
   onData: (message: any) => void;
   onError: (message: any) => void;
-}
-
-function cleanAnsiForDisplay(text: string): string {
-  const stripped = text
-    .replace(/\x1b\[[0-9;?<=>]*[a-zA-Z~]/g, '')
-    .replace(/\x1b\].*?(\x07|\x1b\\)/g, '');
-  if (stripped.includes('\r')) {
-    const parts = stripped.split('\r');
-    return parts[parts.length - 1] ?? '';
-  }
-  return stripped;
-}
-
-function containsTuiMarkers(lines: readonly string[]): boolean {
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (
-      line.includes('\x1b[?1049h') ||
-      line.includes('\x1b[?1049l') ||
-      line.includes('\x1b[2J') ||
-      line.includes('\x1b[3J') ||
-      line.includes('\x1b[H') ||
-      /\x1b\[[0-9]+;[0-9]+H/.test(line)
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export function TerminalView({
@@ -199,35 +133,50 @@ export function TerminalView({
   theme,
   autoFocus = true,
   pasteOnCtrlV = false,
-  enableAgencyShortcuts = true,
   onTerminalInstance,
-  onClipboardError,
-  onClipboardSuccess,
-  isRemoteClient = false,
   onScrolledToTop,
   historyHandlers: historyHandlersProp,
   enablePersistentHistory = true,
-  onOpenSearch,
-  onSearchAddon,
 }: TerminalViewProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const fitRef = useRef<(() => void) | null>(null);
   const restoringReplay = useRef(false);
   const onTerminalInstanceRef = useRef(onTerminalInstance);
   onTerminalInstanceRef.current = onTerminalInstance;
-  const onClipboardErrorRef = useRef(onClipboardError);
-  onClipboardErrorRef.current = onClipboardError;
-  const onClipboardSuccessRef = useRef(onClipboardSuccess);
-  onClipboardSuccessRef.current = onClipboardSuccess;
-  const isRemoteClientRef = useRef(isRemoteClient);
-  isRemoteClientRef.current = isRemoteClient;
   const onScrolledToTopRef = useRef(onScrolledToTop);
   onScrolledToTopRef.current = onScrolledToTop;
-  const onOpenSearchRef = useRef(onOpenSearch);
-  onOpenSearchRef.current = onOpenSearch;
-  const onSearchAddonRef = useRef(onSearchAddon);
-  onSearchAddonRef.current = onSearchAddon;
+  const clipboardRef = useRef<TerminalClipboard | null>(null);
+  const searchAddonRef = useRef<SearchAddon | null>(null);
+  const [search, setSearch] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; hasSelection: boolean } | null>(null);
+  const menuOpen = useRef(false);
+  const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const feedbackTimer = useRef<number>();
+  const closeMenu = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) terminalRef.current?.focus();
+    else if (menuOpen.current) clipboardRef.current?.deactivate();
+    menuOpen.current = false;
+    setMenu(null);
+  }, []);
+  const notify = useCallback((notice: TerminalClipboardNotice, type: 'success' | 'error') => {
+    window.clearTimeout(feedbackTimer.current);
+    const messages = {
+      copied: () => t('agency.ui.copied'),
+      clipboardUnavailable: () => t('agency.ui.clipboardUnavailable'),
+      nothingSelected: () => t('agency.ui.nothingSelected'),
+      selectWithShift: () => t('agency.ui.selectWithShift'),
+      clipboardTooLarge: () => t('agency.ui.clipboardTooLarge'),
+      historyCopyFailed: () => t('agency.ui.historyCopyFailed'),
+      historyCopiedPartial: () => t('agency.ui.historyCopiedPartial'),
+      historyCopiedTui: () => t('agency.ui.historyCopiedTui'),
+      historyCopiedPartialTui: () => t('agency.ui.historyCopiedPartialTui'),
+      availableBufferCopied: () => t('agency.ui.availableBufferCopied'),
+      historyCopied: () => t('agency.ui.historyCopied'),
+    };
+    setFeedback({ message: messages[notice](), type });
+    feedbackTimer.current = window.setTimeout(() => setFeedback(null), 2400);
+  }, []);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [showHistoryPrompt, setShowHistoryPrompt] = useState(false);
@@ -254,21 +203,22 @@ export function TerminalView({
   useEffect(() => {
     if (!historyOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (active && e.key === 'Escape' && !e.defaultPrevented &&
+          e.target instanceof Node && historyScrollRef.current?.parentElement?.contains(e.target)) {
         setHistoryOpen(false);
         terminalRef.current?.focus();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [historyOpen]);
+  }, [historyOpen, active]);
 
   const allHistoryLines = useMemo(() => {
     const reversedPages = [...history.pages].reverse();
     const lines: string[] = [];
     for (const p of reversedPages) {
       for (const line of p.lines) {
-        lines.push(cleanAnsiForDisplay(line));
+        lines.push(cleanHistoryLine(line));
       }
     }
     return lines;
@@ -282,13 +232,11 @@ export function TerminalView({
   }, [history.pages]);
 
   const handleCopyHistory = useCallback(() => {
-    const text = allHistoryLines.join('\n');
-    if (text.length > 0) {
-      navigator.clipboard.writeText(text).catch((err) => {
-        onClipboardErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
-      });
-    }
-  }, [allHistoryLines]);
+    const notice = history.incomplete || allHistoryLines.length < history.totalLines || history.prunedLines > 0
+      ? (hasTuiMarkers ? 'historyCopiedPartialTui' : 'historyCopiedPartial')
+      : (hasTuiMarkers ? 'historyCopiedTui' : 'historyCopied');
+    void clipboardRef.current?.copyText(allHistoryLines.join('\n'), notice);
+  }, [allHistoryLines, hasTuiMarkers, history.incomplete, history.totalLines, history.prunedLines]);
 
   const historyScrollRef = useRef<HTMLDivElement | null>(null);
   const prevScrollHeightRef = useRef<number>(0);
@@ -356,13 +304,12 @@ export function TerminalView({
     terminalRef.current = terminal;
 
     const fitAddon = new FitAddon();
-    fitRef.current = fitAddon;
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(new WebLinksAddon());
     const searchAddon = new SearchAddon();
     terminal.loadAddon(searchAddon);
     (terminal as unknown as { __workbenchSearchAddon?: SearchAddon }).__workbenchSearchAddon = searchAddon;
-    onSearchAddonRef.current?.(searchAddon);
+    searchAddonRef.current = searchAddon;
     terminal.open(container);
     onTerminalInstanceRef.current?.(terminal);
 
@@ -469,7 +416,7 @@ export function TerminalView({
     const fitAndReport = (): void => {
       if (!hasBox() || restoringReplay.current) return;
       try {
-        fitAddon.fit();
+        fit();
       } catch {
         // El contenedor todavia no tiene tamano. El siguiente evento reintenta.
         return;
@@ -643,7 +590,7 @@ export function TerminalView({
       try {
         const proposed = fitAddon.proposeDimensions();
         if (proposed && (proposed.cols !== terminal.cols || proposed.rows !== terminal.rows)) {
-          fitAddon.fit();
+          fit();
         }
       } catch {
         return;
@@ -653,32 +600,45 @@ export function TerminalView({
     window.addEventListener('focus', reclaimSize);
     document.addEventListener('visibilitychange', reclaimSize);
 
-    // Clicking on container letterbox outside terminal text rows clears active selection
-    const onContainerPointerDown = (event: PointerEvent): void => {
-      if (event.target === container && terminal.hasSelection()) {
-        terminal.clearSelection();
+    const clipboard = new TerminalClipboard(terminal, connection, terminalId, notify);
+    clipboardRef.current = clipboard;
+    const fit = () => clipboard.fit(() => fitAddon.fit());
+    fitRef.current = fit;
+    const openMenu = (x: number, y: number) => {
+      menuOpen.current = true;
+      setMenu({ x, y, hasSelection: clipboard.canCopySelection() });
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (!activeRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openMenu(event.clientX, event.clientY);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button === 2) {
+        // The Workbench menu owns secondary clicks, including in mouse-reporting TUIs.
+        event.preventDefault();
+        event.stopPropagation();
       }
     };
-    container.addEventListener('pointerdown', onContainerPointerDown);
-
-    /*
-      Seguimiento semántico de comandos de shell mediante OSC 133.
-      Permite identificar con precisión el inicio de la última salida en buffers normales.
-    */
-    let lastCommandStartMarker: IMarker | null = null;
-    let lastPromptStartMarker: IMarker | null = null;
-
-    const oscDisposable = terminal.parser.registerOscHandler(133, (data) => {
-      if (data.startsWith('C')) {
-        lastCommandStartMarker?.dispose();
-        lastCommandStartMarker = terminal.registerMarker(0);
-        (terminal as unknown as { __workbenchLastCommandMarker?: IMarker | null }).__workbenchLastCommandMarker = lastCommandStartMarker;
-      } else if (data.startsWith('A')) {
-        lastPromptStartMarker?.dispose();
-        lastPromptStartMarker = terminal.registerMarker(0);
-        (terminal as unknown as { __workbenchLastPromptMarker?: IMarker | null }).__workbenchLastPromptMarker = lastPromptStartMarker;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (event.target === container) clipboard.clearSelection();
+      else clipboard.beginPointerSelection();
+    };
+    container.addEventListener('contextmenu', onContextMenu, true);
+    container.addEventListener('mousedown', onMouseDown, true);
+    container.addEventListener('pointerdown', onPointerDown, true);
+    const selectionSub = terminal.onSelectionChange(() => {
+      clipboard.selectionChanged();
+      if (menuOpen.current) {
+        setMenu(current => current && { ...current, hasSelection: clipboard.canCopySelection() });
       }
-      return true;
+    });
+    const resizeSelectionSub = terminal.onResize(() => clipboard.resized());
+    const bufferSelectionSub = terminal.buffer.onBufferChange(() => clipboard.clearSelection());
+    const offClipboardStatus = connection.onStatus(status => {
+      if (status !== 'open') clipboard.invalidate();
     });
 
     // Teclas del usuario -> pty. Input isolation: keyboard-origin data (keys, IME, paste on the
@@ -693,114 +653,62 @@ export function TerminalView({
       for (const name of KEYBOARD_GESTURE_EVENTS) gestureTarget.addEventListener(name, markKeyboardGesture, true);
     }
 
-    /*
-      Atajos de teclado unificados:
-      - Ctrl+Shift+A selecciona todo el buffer accesible (5.000 lineas).
-      - Ctrl+A sin shift no se intercepta y llega intacto a la CLI/shell (inicio de linea, tmux, etc.).
-      - Ctrl+Shift+C copia la seleccion como atajo convencional de terminal.
-      - Ctrl+C: en pantalla alterna (Codex, htop, etc.) viaja al PTY; en buffer normal copia y deselecciona.
-      - Ctrl+Shift+V pega contenido del portapapeles hacia la PTY.
-      - Ctrl+V en consolas con pasteOnCtrlV permite que el navegador pegue.
-    */
-    terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown') return true;
+    const leaveTerminal = (event: FocusEvent) => {
+      const target = event.relatedTarget;
+      if (!menuOpen.current && target instanceof HTMLElement && !container.contains(target)) {
+        clipboard.deactivate();
+      }
+    };
+    gestureTarget?.addEventListener('blur', leaveTerminal);
+
+    terminal.attachCustomKeyEventHandler(event => {
+      if (event.type !== 'keydown' || event.isComposing || event.keyCode === 229 ||
+          !activeRef.current || document.activeElement !== gestureTarget || event.altKey) return true;
 
       const isCtrl = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
-
-      // Escape clears terminal selection if one is active, preventing accidental PTY escape
-      if (key === 'escape' && !isCtrl && !event.shiftKey && !event.altKey) {
-        if (terminal.hasSelection()) {
-          terminal.clearSelection();
-          return false;
-        }
-      }
-
-      // Ctrl+Shift+A selects all accessible history in the active terminal buffer
-      if (isCtrl && event.shiftKey && !event.altKey && key === 'a') {
-        terminal.selectAll();
+      const consume = () => {
+        event.preventDefault();
+        event.stopPropagation();
         return false;
+      };
+
+      if (!isCtrl && ((event.shiftKey && key === 'f10') || key === 'contextmenu')) {
+        const rect = terminal.element!.getBoundingClientRect();
+        openMenu(rect.left + 12, rect.top + 12);
+        return consume();
       }
-
-      if (enableAgencyShortcuts) {
-        // Ctrl+Shift+F: search terminal output
-        if (isCtrl && event.shiftKey && !event.altKey && key === 'f') {
-          onOpenSearchRef.current?.();
-          return false;
+      if (key === 'escape' && !isCtrl && !event.shiftKey) {
+        const cancelled = clipboard.cancelCopy();
+        if (clipboard.hasSelection()) {
+          clipboard.clearSelection();
+          return consume();
         }
-
-        // Ctrl+Shift+C: conventional terminal copy
-        if (isCtrl && event.shiftKey && !event.altKey && key === 'c') {
-          if (terminal.hasSelection()) {
-            const text = terminal.getSelection();
-            if (text) {
-              void writeClipboard(text, isRemoteClientRef.current).then((ok) => {
-                if (ok) {
-                  onClipboardSuccessRef.current?.(t('agency.ui.copied'));
-                } else {
-                  onClipboardErrorRef.current?.(new Error(t('agency.ui.clipboardUnavailable')));
-                }
-              });
-            }
-            terminal.clearSelection();
-          } else {
-            onClipboardErrorRef.current?.(new Error(t('agency.ui.nothingSelected')));
-          }
-          return false;
-        }
-
-        // Ctrl+C:
-        // In alternate-screen applications (like raw Codex, nano, vi, less, htop),
-        // pass Ctrl+C directly to the PTY so application interrupts/cancellations function reliably.
-        // In normal-screen shells, copy if selection exists and clear the selection,
-        // ensuring subsequent Ctrl+C presses reach the PTY for command interruption.
-        if (isCtrl && !event.shiftKey && !event.altKey && key === 'c') {
-          if (terminal.buffer.active.type === 'alternate') {
-            return true;
-          }
-          if (terminal.hasSelection()) {
-            const text = terminal.getSelection();
-            if (text) {
-              void writeClipboard(text, isRemoteClientRef.current).then((ok) => {
-                if (ok) {
-                  onClipboardSuccessRef.current?.(t('agency.ui.copied'));
-                } else {
-                  onClipboardErrorRef.current?.(new Error(t('agency.ui.clipboardUnavailable')));
-                }
-              });
-            }
-            terminal.clearSelection();
-            return false;
-          }
-          return true;
-        }
-
-        // Ctrl+Shift+V: conventional terminal paste
-        if (isCtrl && event.shiftKey && !event.altKey && key === 'v') {
-          event.preventDefault();
-          if (activeRef.current) {
-            if (gestureTarget !== null && document.activeElement !== gestureTarget) {
-              terminal.focus();
-            }
-            void readClipboard(isRemoteClientRef.current)
-              .then((text) => {
-                if (text && activeRef.current && terminalRef.current) {
-                  markKeyboardGesture();
-                  terminalRef.current.paste(text);
-                }
-              })
-              .catch((err) => {
-                onClipboardErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
-              });
-          }
-          return false;
-        }
+        if (cancelled) return consume();
       }
-
-      if (pasteOnCtrlV && isConsolePasteKey(event)) {
-        return false;
+      if (isCtrl && key === 'a' && (event.shiftKey || !terminalCtrlAPassthrough())) {
+        clipboard.selectAll();
+        return consume();
       }
-
+      if (isCtrl && event.shiftKey && key === 'f') {
+        setSearch(clipboard.searchQuery());
+        return consume();
+      }
+      if (isCtrl && key === 'c' && (event.shiftKey ||
+          (terminal.buffer.active.type === 'normal' && terminal.modes.mouseTrackingMode === 'none' && clipboard.hasSelection()))) {
+        clipboard.copySelection();
+        return consume();
+      }
+      if (isCtrl && event.shiftKey && key === 'v') {
+        void readClipboard(connection.isRemoteClient?.() ?? false).then(text => {
+          if (text && activeRef.current && terminalRef.current === terminal && document.activeElement === gestureTarget) {
+            markKeyboardGesture();
+            terminal.paste(text);
+          }
+        });
+        return consume();
+      }
+      if (pasteOnCtrlV && isConsolePasteKey(event)) return false;
       return true;
     });
 
@@ -871,6 +779,7 @@ export function TerminalView({
 
     const output = new TerminalOutput(terminal, (restoring) => {
       restoringReplay.current = restoring;
+      if (restoring) clipboard.invalidate();
       if (!restoring) {
         fitAndReport();
         applyRestorePoint();
@@ -884,6 +793,11 @@ export function TerminalView({
           break;
         case 'terminal.replay':
           output.replay(message);
+          break;
+        case 'terminal.history.revoked':
+        case 'terminal.closed':
+          clipboard.invalidate();
+          closeMenu(false);
           break;
         case 'terminal.exit':
           output.output(`\r\n\x1b[90m-- ${t('terminal.exited', { code: message.exitCode })} --\x1b[0m\r\n`);
@@ -916,7 +830,7 @@ export function TerminalView({
     const attach = (): void => {
       if (hasBox() && !restoringReplay.current) {
         try {
-          fitAddon.fit();
+          fit();
         } catch {
           // Sin tamano todavia; el ResizeObserver reintenta enseguida.
         }
@@ -947,7 +861,18 @@ export function TerminalView({
       container.removeEventListener('touchmove', onTouchMove, { capture: true });
       container.removeEventListener('touchend', onTouchEnd, { capture: true });
       container.removeEventListener('touchcancel', onTouchCancel, { capture: true });
-      container.removeEventListener('pointerdown', onContainerPointerDown);
+      container.removeEventListener('contextmenu', onContextMenu, true);
+      container.removeEventListener('mousedown', onMouseDown, true);
+      container.removeEventListener('pointerdown', onPointerDown, true);
+      gestureTarget?.removeEventListener('blur', leaveTerminal);
+      clipboard.dispose();
+      clipboardRef.current = null;
+      selectionSub.dispose();
+      resizeSelectionSub.dispose();
+      bufferSelectionSub.dispose();
+      offClipboardStatus();
+      closeMenu(false);
+      window.clearTimeout(feedbackTimer.current);
       renderSubscription.dispose();
       scrollSubscription.dispose();
       scrollSub.dispose();
@@ -956,9 +881,6 @@ export function TerminalView({
       if (gestureTarget !== null) {
         for (const name of KEYBOARD_GESTURE_EVENTS) gestureTarget.removeEventListener(name, markKeyboardGesture, true);
       }
-      oscDisposable.dispose();
-      lastCommandStartMarker?.dispose();
-      lastPromptStartMarker?.dispose();
       offMessage();
       offReopen();
       // Lo que el replay no puede reconstruir, para cuando esta terminal vuelva al
@@ -980,11 +902,18 @@ export function TerminalView({
       terminalRef.current = null;
       fitRef.current = null;
       onTerminalInstanceRef.current?.(null);
-      onSearchAddonRef.current?.(null);
+      searchAddonRef.current = null;
       searchAddon.dispose();
     };
-    // `pasteOnCtrlV` y `enableAgencyShortcuts` no cambian en la vida de una vista.
-  }, [terminalId, connection, pasteOnCtrlV, enableAgencyShortcuts]);
+  }, [terminalId, connection, pasteOnCtrlV, closeMenu, notify]);
+
+  useLayoutEffect(() => {
+    if (active) return;
+    clipboardRef.current?.deactivate();
+    closeMenu(false);
+    setSearch(null);
+    setFeedback(null);
+  }, [active, closeMenu]);
 
   // Cambiar de tema repinta el terminal en el lugar, sin recrearlo.
   useEffect(() => {
@@ -999,8 +928,8 @@ export function TerminalView({
   useEffect(() => {
     if (!active) return;
     const terminal = terminalRef.current;
-    const fitAddon = fitRef.current;
-    if (terminal === null || fitAddon === null) return;
+    const fit = fitRef.current;
+    if (terminal === null || fit === null) return;
 
     const timer = window.setTimeout(() => {
       // Mismo motivo que `hasBox()`: activar una pestana cuya solapa no esta
@@ -1010,7 +939,7 @@ export function TerminalView({
         return;
       }
       try {
-        fitAddon.fit();
+        fit();
       } catch {
         return;
       }
@@ -1030,6 +959,20 @@ export function TerminalView({
 
   return (
     <div className={`terminal-surface${active ? '' : ' terminal-surface-hidden'}`}>
+      {active && menu && (
+        <TerminalContextMenu {...menu} onClose={closeMenu}
+          onCopy={() => clipboardRef.current?.copySelection()}
+          onCopyAll={() => void clipboardRef.current?.copyAll()} />
+      )}
+      {active && feedback && <PaneFeedback message={feedback.message} type={feedback.type} />}
+      {active && search !== null && (
+        <TerminalSearchBar
+          terminal={terminalRef.current}
+          searchAddon={searchAddonRef.current}
+          initialQuery={search}
+          onClose={() => setSearch(null)}
+        />
+      )}
       {historyOpen && (
         <div
           className="terminal-history-viewport"

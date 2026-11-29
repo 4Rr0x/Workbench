@@ -29,7 +29,8 @@ test('policy: write-clipboard-text and read-clipboard-text commands fail closed 
   assert.equal(validCommand({ type: 'write-clipboard-text', text: null }), false);
   assert.equal(validCommand({ type: 'write-clipboard-text', text: 'text', extra: 'bad' }), false);
   assert.equal(validCommand({ type: 'write-clipboard-text' }), false);
-  assert.equal(validCommand({ type: 'write-clipboard-text', text: 'a'.repeat(26_000_000) }), false);
+  assert.equal(validCommand({ type: 'write-clipboard-text', text: 'a'.repeat(25_000_000) }), true);
+  assert.equal(validCommand({ type: 'write-clipboard-text', text: 'a'.repeat(25_000_001) }), false);
 
   // Valid read
   assert.equal(validCommand({ type: 'read-clipboard-text' }), true);

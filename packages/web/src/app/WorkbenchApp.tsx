@@ -89,7 +89,6 @@ interface WorkspaceSlotProps {
   appSettings: any;
   connection: AgentConnection;
   request: any;
-  sendImmediate: (msg: any) => boolean;
   online: boolean;
   profiles: readonly any[];
   sessions: readonly any[];
@@ -117,7 +116,6 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
   appSettings,
   connection,
   request,
-  sendImmediate,
   online,
   profiles,
   sessions,
@@ -170,7 +168,6 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
         appSettings={appSettings}
         connection={connection}
         request={request}
-        sendImmediate={sendImmediate}
         online={online}
         profiles={profiles}
         sessions={sessions}
@@ -935,7 +932,6 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                   appSettings={appSettings}
                   connection={connection}
                   request={store.request}
-                  sendImmediate={agencyTransport.sendImmediate}
                   online={online && synchronized}
                   profiles={data.profiles}
                   sessions={data.sessions}

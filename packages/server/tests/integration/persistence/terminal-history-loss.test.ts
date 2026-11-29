@@ -297,3 +297,50 @@ test('deletion clears pending loss metadata without recreating the directory lat
   assert.deepEqual((await store.getPage(0)).lines, []);
   await assert.rejects(access(path.join(baseDir, id)));
 });
+
+test('copy windows hold their start boundary across output, prune, and segment loss', async t => {
+  const baseDir = path.join(tmpdir(), `workbench-history-copy-${randomUUID()}`);
+  const terminalId = randomUUID();
+  const store = new TerminalHistoryStore(terminalId, { baseDir, maxSegmentLines: 2 });
+  t.after(async () => {
+    await store.dispose();
+    await rm(baseDir, { recursive: true, force: true });
+  });
+
+  store.push('first\r\nrepeat\nrepeat\n indented 世界 🚀\nlast\nunflushed');
+  const first = await store.getCopyPage();
+  assert.deepEqual(first.page.lines, ['first\r', 'repeat']);
+  assert.equal(first.nextLine, 2);
+  assert.equal(first.endLine, 5);
+  assert.equal(first.tail, 'unflushed');
+  assert.equal(first.page.hasMore, true);
+
+  store.push(' continuation\nnew output\n');
+  await store.flush();
+  const second = await store.getCopyPage(first);
+  const last = await store.getCopyPage(second);
+  assert.deepEqual(second.page.lines, ['repeat', ' indented 世界 🚀']);
+  assert.deepEqual(last.page.lines, ['last']);
+  assert.equal(last.tail, undefined);
+  assert.equal(last.page.hasMore, false);
+  assert.equal(last.nextLine, 5);
+
+  await store.prune({ maxTotalLines: 5 });
+  const pruned = await store.getCopyPage({ nextLine: 0, endLine: first.endLine });
+  assert.equal(pruned.page.prunedLines, 2);
+  assert.equal(pruned.page.incomplete, true);
+  assert.deepEqual(pruned.page.lines, second.page.lines);
+
+  await rm(path.join(baseDir, terminalId, 'seg-1.bin'));
+  const missing = await store.getCopyPage({ nextLine: 2, endLine: first.endLine });
+  assert.deepEqual(missing.page.lines, []);
+  assert.equal(missing.page.incomplete, true);
+  assert.equal(missing.page.hasMore, true);
+  assert.equal(missing.nextLine, 4);
+  assert.deepEqual((await store.getCopyPage(missing)).page.lines, last.page.lines);
+  await store.prune({ maxTotalLines: 0 });
+  const gone = await store.getCopyPage(missing);
+  assert.equal(gone.page.hasMore, false);
+  assert.deepEqual(gone.page.lines, []);
+  assert.equal(gone.page.incomplete, true);
+});

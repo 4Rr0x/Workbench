@@ -33,8 +33,7 @@ physical key / IME / paste
   (`packages/desktop/main.mjs`) handles only F11, Ctrl+Tab, Ctrl+PageUp/PageDown and Ctrl+W, and sends
   navigation messages. `webContents.focus()` is called on the native view only when the layout focus changes.
 - Senders of `type: 'input'` in the web client: xterm `onData` and the Shift+wheel paging handler in
-  `TerminalView.tsx`, the classic-UI virtual keys in `App.tsx`, and the paste and interrupt menu actions in
-  `SessionPane.tsx`.
+  `TerminalView.tsx` and the classic UI virtual keys in `ClassicApp.tsx`. The terminal context menu only copies.
 - `connection.send` does not queue `input` or `resize` while the socket is down, so stale keystrokes are
   never replayed after a reconnect. `terminal.attach` and `terminal.detach` are queued and the attach is
   re-sent by `onReopen`.

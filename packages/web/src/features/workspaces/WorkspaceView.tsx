@@ -15,7 +15,7 @@ import { useBrowserFavicons } from '../browser/useBrowserFavicons.js';
 import { t } from '../../i18n/index.js';
 import { AgentProfileDialog } from '../agents/AgentProfileDialog.js';
 import { BrowserContextMenu } from '../browser/BrowserContextMenu.js';
-import { allWorkspaceTabs, selectedWorkspaceTab, type AgencyTransport, type WorkspaceTab } from './workspace-model.js';
+import { allWorkspaceTabs, selectedWorkspaceTab, type WorkspaceTab } from './workspace-model.js';
 import { nativeLayoutCoordinator } from '../browser/native-layout-coordinator.js';
 import { PaneMovement } from '../panes/PaneMovement.js';
 import { PersistentSessionPanes } from '../panes/PersistentSessionPanes.js';
@@ -40,7 +40,6 @@ interface Props {
   onTabDisplayed?: (workspaceId: WorkspaceId, tabId: string) => void;
   connection: AgentConnection;
   request: ReturnType<typeof useWorkbenchStore>['request'];
-  sendImmediate: AgencyTransport['sendImmediate'];
   online: boolean;
   draft?: string;
   onDraft?: (value: string) => void;
@@ -69,7 +68,6 @@ export const WorkspaceView = memo(function WorkspaceView({
   editorTabs = EMPTY_EDITOR_TABS,
   connection,
   request,
-  sendImmediate,
   online,
   onDone,
   launchError,
@@ -887,12 +885,10 @@ export const WorkspaceView = memo(function WorkspaceView({
           online={online}
           busy={busy}
           request={request}
-          sendImmediate={sendImmediate}
           report={setError}
           onDisplayed={reportDisplayed}
           onConfigure={setConfiguringProfile}
           onStartAgain={(session) => void startAgain(session)}
-          workspaceCwd={workspace.cwd}
         />
       </div>
 

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { AgencyCliProfile, AgencyRuntimeSession, WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { getPaneNodes } from '@anvilary/workbench-shared';
 import type { AgentConnection } from '../../connection/connection.js';
-import type { AgencyTransport, WorkspaceTab } from '../workspaces/workspace-model.js';
+import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 import type { useWorkbenchStore } from '../workspaces/useWorkbenchStore.js';
 import { SessionPane } from './SessionPane.js';
 import { forgetTerminal } from '../terminals/terminal-warm-set.js';
@@ -19,18 +19,16 @@ interface Props {
   online: boolean;
   busy: boolean;
   request: ReturnType<typeof useWorkbenchStore>['request'];
-  sendImmediate: AgencyTransport['sendImmediate'];
   report: (error: string) => void;
   onDisplayed: (tabId: string, ready: boolean) => void;
   onConfigure: (profile: AgencyCliProfile) => void;
   onStartAgain: (session: AgencyRuntimeSession) => void;
-  workspaceCwd?: string;
 }
 
 /**
  * One xterm per live tab, portaled through a stable holder.
  * Moving the holder between panes does not remount TerminalView, so scrollback,
- * selection and the PTY attachment survive tab switches and pane moves.
+ * the PTY attachment survive tab switches and pane moves.
  * Holders are removed only when the tab leaves this workspace view.
  */
 export function PersistentSessionPanes({
@@ -44,12 +42,10 @@ export function PersistentSessionPanes({
   online,
   busy,
   request,
-  sendImmediate,
   report,
   onDisplayed,
   onConfigure,
   onStartAgain,
-  workspaceCwd,
 }: Props): JSX.Element {
   const holders = useRef(new Map<string, HTMLDivElement>());
   /** terminalId por pestana, para limpiar el conjunto caliente cuando la pestana se va. */
@@ -132,14 +128,12 @@ export function PersistentSessionPanes({
             connection={connection}
             online={online}
             request={request}
-            sendImmediate={sendImmediate}
             report={report}
             onDisplayed={onDisplayed}
             profile={profile}
             busy={busy}
             onConfigure={onConfigure}
             onStartAgain={onStartAgain}
-            workspaceCwd={workspaceCwd}
           />,
           holder,
           tab.id,

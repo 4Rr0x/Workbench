@@ -5015,3 +5015,16 @@ body.agency-sidebar-dragging * {
   color: var(--ink, #ededea);
   line-height: 1.5;
 }
+
+.wb-terminal-context-menu button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.wb-terminal-context-menu kbd {
+  color: var(--agency-dim);
+  font: inherit;
+  white-space: nowrap;
+}

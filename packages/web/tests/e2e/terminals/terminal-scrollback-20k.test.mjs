@@ -18,6 +18,15 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
+import { setTerminalCtrlAPassthrough } from './src/features/terminals/terminal-shortcut-preference.ts';
+window.setPassthrough = setTerminalCtrlAPassthrough;
+window.workbench = {
+  command: async cmd => {
+    if (cmd.type === 'write-clipboard-text') window.copied = cmd.text;
+    return { ok: true };
+  },
+  subscribe: () => () => {},
+};
 
 const opened = [];
 const origOpen = Terminal.prototype.open;
@@ -50,7 +59,17 @@ const connection = {
   onReopen: () => () => {},
   onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   send(message) { window.sent.push(message); return true; },
-  sendImmediate(message) { window.sent.push(message); return true; },
+  sendImmediate(message) {
+    window.sent.push(message);
+    if (message.type === 'terminal.history.page' && message.copy === 'start') {
+      queueMicrotask(() => window.emit({
+        type: 'terminal.history.data', requestId: message.requestId, terminalId: message.terminalId,
+        page: 0, pageSize: 1, totalLines: 0, totalPages: 0, lines: [], hasMore: false,
+        copy: { token: 'empty-archive', nextLine: 0 },
+      }));
+    }
+    return true;
+  },
 };
 window.emit = (message) => { for (const fn of listeners) fn(message); };
 
@@ -217,23 +236,22 @@ test('TASK B: 42,000-line scrollback, search, Ctrl+Shift+A, Ctrl+A/C semantics, 
   assert.ok(selectionInfo.startsWith.startsWith(bufferStats.firstLine), 'Selection includes earliest retained line');
   assert.ok(selectionInfo.selectionText.includes('SYNTH_LINE_049999'), 'Selection includes latest line');
 
-  // 5. Test Ctrl+A continues reaching shell / CLI (does not select, produces input)
-  await page.evaluate(() => {
-    const term = window.terminals[0];
-    term.clearSelection();
-    window.sent = [];
-    const target = term.textarea ?? term.element;
-    target.dispatchEvent(new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'a',
-      code: 'KeyA',
-      ctrlKey: true,
-      shiftKey: false,
-    }));
-  });
-  const ctrlASelection = await page.evaluate(() => window.terminals[0].hasSelection());
-  assert.equal(ctrlASelection, false, 'Ctrl+A must not select text');
+  // With an empty archive, Select all still copies the full live buffer.
+  const liveCopyStarted = performance.now();
+  await page.keyboard.press('Control+Shift+c');
+  await page.waitForFunction(() => window.copied?.includes('SYNTH_LINE_049999'));
+  const liveCopy = await page.evaluate(() => ({ first: window.copied.split('\n', 1)[0], length: window.copied.length }));
+  assert.equal(liveCopy.first, bufferStats.firstLine);
+  console.log('full live scrollback clipboard fixture', { characters: liveCopy.length, elapsedMs: Math.round(performance.now() - liveCopyStarted) });
+
+  // Ctrl+A defaults to select all, with an explicit option for shell passthrough.
+  await page.keyboard.press('Control+a');
+  assert.equal(await page.evaluate(() => window.terminals[0].hasSelection()), true);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.setPassthrough(true); window.sent = []; });
+  await page.keyboard.press('Control+a');
+  assert.equal(await page.evaluate(() => window.terminals[0].hasSelection()), false);
+  assert.ok(await page.evaluate(() => window.sent.some(m => m.type === 'input' && m.data === '\x01')));
 
   // 6. Test Ctrl+C interrupt semantics:
   // With selection: copies to clipboard without sending \x03

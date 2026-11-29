@@ -9,7 +9,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { appendFile, mkdir, readFile, readdir, rm, stat, truncate, chmod } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, open, readdir, rm, stat, truncate, chmod } from 'node:fs/promises';
 import path from 'node:path';
 import { writeAtomically } from '../../shared/persistence/atomic-write.js';
 import { terminalHistoryDir } from '../../shared/app-paths.js';
@@ -483,9 +483,27 @@ export class TerminalHistoryStore {
     } catch { this.metadataDirty = true; }
   }
 
-  private async readSegment(seg: HistoryIndex['segments'][number]): Promise<string[]> {
-    const bytes = await readFile(path.join(this.dir, seg.file));
+  private async readSegment(seg: HistoryIndex['segments'][number], strict = false): Promise<string[]> {
     const end = seg.byteOffset + seg.byteLength;
+    // A damaged file can have an arbitrarily long uncommitted tail. The copy
+    // path reads only the indexed bytes.
+    if (strict) {
+      const file = await open(path.join(this.dir, seg.file), 'r');
+      try {
+        const bytes = Buffer.allocUnsafe(seg.byteLength);
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, seg.byteOffset);
+        if (bytesRead !== bytes.length) throw new Error('Truncated history segment');
+        const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        const lines = content.slice(0, -1).split('\n');
+        if (!content.endsWith('\n') || lines.length !== seg.endLine - seg.startLine) {
+          throw new Error('Invalid history segment');
+        }
+        return lines;
+      } finally {
+        await file.close();
+      }
+    }
+    const bytes = await readFile(path.join(this.dir, seg.file));
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(seg.byteOffset, end));
     const lines = content.length === 0 ? [] : (content.endsWith('\n') ? content.slice(0, -1) : content).split('\n');
     if (bytes.length !== end || lines.length !== seg.endLine - seg.startLine) {
@@ -582,6 +600,59 @@ export class TerminalHistoryStore {
         direction,
         droppedBytes: this.droppedBytes,
         incomplete: this.isIncomplete,
+      };
+    });
+  }
+
+  /**
+   * Read one indexed segment of a fixed absolute line range. The attachment
+   * owns the range, so storage can continue appending and pruning between reads.
+   */
+  async getCopyPage(window?: { nextLine: number; endLine: number }): Promise<{
+    nextLine: number;
+    endLine: number;
+    tail?: string;
+    page: HistoryPage;
+  }> {
+    return this.serialize(async () => {
+      if (!window) {
+        if (this.writeQueue.length > 0 || this.metadataDirty) await this.flushUnlocked(false);
+        if (!this.failedClosed) await this.pruneUnlocked();
+      }
+      // The pending line belongs to the first request's boundary. Return it
+      // separately so a read does not write a synthetic newline into the archive.
+      const tail = window ? undefined : this.pendingPartial;
+      const floor = this.prunedLines;
+      const endLine = window?.endLine ?? floor + this.index.totalLines;
+      const requested = window?.nextLine ?? floor;
+      const start = Math.min(Math.max(floor, requested), endLine);
+      let nextLine = endLine;
+      let lines: string[] = [];
+      if (start < endLine) {
+        const seg = this.index.segments.find(item => item.endLine > start - floor);
+        if (seg) nextLine = Math.min(floor + seg.endLine, endLine);
+        try {
+          if (!seg || seg.startLine > start - floor || seg.byteLength > DEFAULT_MAX_SEGMENT_BYTES) {
+            throw new Error('Invalid history copy range');
+          }
+          const stored = await this.readSegment(seg, true);
+          lines = stored.slice(start - floor - seg.startLine, nextLine - floor - seg.startLine);
+        } catch {
+          this.recordLoss();
+          await this.persistLoss();
+        }
+      }
+      return {
+        nextLine,
+        endLine,
+        ...(tail ? { tail } : {}),
+        page: {
+          page: 0, pageSize: Math.max(1, nextLine - start),
+          totalLines: this.index.totalLines, totalPages: 0, lines,
+          hasMore: nextLine < endLine, direction: 'forward',
+          incomplete: this.isIncomplete || start > requested,
+          droppedBytes: this.droppedBytes, prunedLines: floor,
+        },
       };
     });
   }

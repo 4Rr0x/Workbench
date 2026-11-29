@@ -2,6 +2,7 @@
  * Terminal lifecycle, attachment, history paging, raw input and tab order.
  */
 
+import { randomUUID } from 'node:crypto';
 import { serverText, type ClientMessage } from '@anvilary/workbench-shared';
 import { CLEAR_EDITOR } from '../../../features/composer/pty-input.js';
 import { TerminalOpenError } from '../../../features/terminals/terminal-registry.js';
@@ -171,7 +172,7 @@ export async function handleTerminalMessage(
         sendError(socket, 'unknown-terminal', serverText('terminalGone'));
         break;
       }
-      const grant = Symbol();
+      const grant = {};
       attachedTerminals.set(terminalId, grant);
       const canDeliver = (): boolean =>
         socket.readyState === socket.OPEN &&
@@ -198,7 +199,7 @@ export async function handleTerminalMessage(
       El cliente pide una pagina del historial persistente de una terminal (Lane F).
     */
     case 'terminal.history.page': {
-      const { terminalId, page, pageSize, direction, requestId } = message;
+      const { terminalId, page, pageSize, direction, requestId, copy } = message;
       const fail = (reason: string): void => send(socket, {
         type: 'terminal.history.error', terminalId, requestId, reason,
       });
@@ -206,12 +207,22 @@ export async function handleTerminalMessage(
       if (accessReason !== null) { fail(accessReason); break; }
       const grant = attachedTerminals.get(terminalId);
       if (!grant) { fail('Unauthorized session history access'); break; }
+      const window = grant.historyCopy;
+      if (typeof copy === 'object' && (!window || window.token !== copy.token || window.nextLine !== copy.nextLine)) {
+        fail('History copy expired');
+        break;
+      }
+      if (copy && socket.bufferedAmount > 8 * 1024 * 1024) {
+        fail('History client backpressure');
+        break;
+      }
       if (historyReads.has(terminalId)) { fail('History request already in progress'); break; }
       const store = getHistoryStore(terminalId);
       if (!store) { fail('History store not available'); break; }
       historyReads.add(terminalId);
       try {
-        const historyPage = await store.getPage(page, pageSize ?? 1000, direction ?? 'backward');
+        const copyPage = copy ? await store.getCopyPage(copy === 'start' ? undefined : window) : undefined;
+        const historyPage = copyPage?.page ?? await store.getPage(page, pageSize ?? 1000, direction ?? 'backward');
         // Detach, reattach, close and workspace changes invalidate a pending read.
         // Checking just the terminal ID after await would revive an old grant.
         const currentReason = historyAccessReason(terminalId);
@@ -219,10 +230,17 @@ export async function handleTerminalMessage(
           fail(currentReason ?? 'Unauthorized session history access');
           break;
         }
-        send(socket, {
-          type: 'terminal.history.data', terminalId, requestId,
-          ...historyPage,
-        });
+        if (copyPage) {
+          if (socket.bufferedAmount > 8 * 1024 * 1024) { fail('History client backpressure'); break; }
+          const token = copy === 'start' ? randomUUID() : window!.token;
+          const cursor = { token, nextLine: copyPage.nextLine };
+          if (historyPage.hasMore) grant.historyCopy = { ...cursor, endLine: copyPage.endLine };
+          else delete grant.historyCopy;
+          send(socket, { type: 'terminal.history.data', terminalId, requestId, ...historyPage, copy: cursor,
+            ...(copyPage.tail ? { copyTail: copyPage.tail } : {}) });
+        } else {
+          send(socket, { type: 'terminal.history.data', terminalId, requestId, ...historyPage });
+        }
       } catch {
         // Filesystem errors can contain private paths. Return a stable reason.
         fail('History read failed');

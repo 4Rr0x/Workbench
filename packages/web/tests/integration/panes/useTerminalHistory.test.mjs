@@ -27,6 +27,7 @@ function browserExecutable() {
 const fixture = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { parseServerMessage } from '@anvilary/workbench-shared';
 import { useTerminalHistory, HISTORY_PAGE_SIZE, MAX_CACHED_PAGES } from './src/features/terminals/useTerminalHistory.ts';
 import { TerminalView } from './src/features/terminals/TerminalView.tsx';
 import '@xterm/xterm/css/xterm.css';
@@ -56,8 +57,9 @@ const connection = {
   },
 };
 
-window.emitServerMessage = (m) => {
-  for (const fn of listeners) fn(m);
+window.emitServerMessage = (wireMessage) => {
+  const message = parseServerMessage(JSON.stringify(wireMessage));
+  if (message) for (const fn of listeners) fn(message);
 };
 
 function TestHarness() {
@@ -387,9 +389,10 @@ test('useTerminalHistory and TerminalView history pagination', { timeout: 60000 
   await page.evaluate(requestId => window.emitServerMessage({
     type: 'terminal.history.data', terminalId: 'term-1', requestId,
     page: 0, pageSize: 1000, totalLines: 1, totalPages: 1,
-    lines: ['retained output'], hasMore: false, droppedBytes: 42, incomplete: true,
+    lines: ['\x1b[32mretained output\x1b[0m\r'], hasMore: false, droppedBytes: 42, incomplete: true,
   }), drawerRequest.requestId);
   await page.waitForFunction(() => document.querySelector('.terminal-history-loss')?.textContent.includes('42 bytes lost'));
   assert.match(await page.locator('.terminal-history-loss').innerText(), /History is incomplete/);
+  assert.equal(await page.locator('.terminal-history-lines').innerText(), 'retained output');
 
 });

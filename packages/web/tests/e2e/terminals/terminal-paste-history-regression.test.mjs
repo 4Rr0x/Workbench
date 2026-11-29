@@ -88,7 +88,6 @@ function TestApp() {
           active={pane1Active}
           theme="dark"
           pasteOnCtrlV={pasteOnCtrlV1}
-          enableAgencyShortcuts={true}
           onTerminalInstance={(t) => { if (t) window.terminals['term-1'] = t; }}
         />
       </div>
@@ -106,7 +105,6 @@ function TestApp() {
           connection={connection}
           active={pane2Active}
           theme="dark"
-          enableAgencyShortcuts={true}
           onTerminalInstance={(t) => { if (t) window.terminals['term-2'] = t; }}
         />
       </div>
