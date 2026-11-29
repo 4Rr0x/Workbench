@@ -8,6 +8,7 @@ import {
   computeQuotaSeverity,
   filterProfiles,
   formatExactNumber,
+  formatGroupScopeTag,
   formatPath,
   formatReset,
   formatResetCountdown,
@@ -265,4 +266,10 @@ test('selectProfileQuotaWindows merges extra windows without duplicating 5h or w
   assert.equal(formatTokenScope({ status: 'available', scope: 'latest-turn' }, tr), 'usage.scope.latestTurn');
   assert.equal(formatStatusReason({ statusReason: 'statusline_other_command' }, tr), 'usage.reason.statuslineOtherCommand');
   assert.equal(filterProfiles([{ profileId: 'agy06', label: 'AGY 06', provider: 'Google', modelProvider: 'Anthropic', model: 'Claude' }], 'all', 'anthropic').length, 1);
+
+  // Legacy/minimal snapshots omitting weeklyUtilization or tokens must not throw
+  const legacyItems = selectProfileQuotaWindows({ profileId: 'legacy-agy', label: 'Legacy', provider: 'Google', fiveHourUtilization: { status: 'available', usedPercent: 18 } }, tr);
+  assert.equal(legacyItems.length, 2);
+  assert.equal(legacyItems[1].window.status, 'unavailable');
+  assert.equal(formatGroupScopeTag([{ profileId: 'legacy-claude', label: 'Claude', provider: 'Anthropic' }], tr), null);
 });

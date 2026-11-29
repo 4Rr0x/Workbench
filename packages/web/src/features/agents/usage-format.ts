@@ -131,17 +131,26 @@ export function selectProfileQuotaWindows(
   profile: AgentProfileUsage,
   customT?: TranslateFn,
 ): ProfileQuotaBarItem[] {
+  const fiveHour: WindowUtilization = profile.fiveHourUtilization ?? {
+    status: 'unavailable',
+    windowMinutes: 300,
+  };
+  const weekly: WindowUtilization = profile.weeklyUtilization ?? {
+    status: 'unavailable',
+    windowMinutes: 10080,
+  };
+
   const fiveHourTag =
-    profile.fiveHourUtilization.label &&
-    profile.fiveHourUtilization.label !== 'five_hour' &&
-    profile.fiveHourUtilization.label !== '5h'
-      ? profile.fiveHourUtilization.label
+    fiveHour.label &&
+    fiveHour.label !== 'five_hour' &&
+    fiveHour.label !== '5h'
+      ? fiveHour.label
       : undefined;
   const weeklyTag =
-    profile.weeklyUtilization.label &&
-    profile.weeklyUtilization.label !== 'seven_day' &&
-    profile.weeklyUtilization.label !== 'weekly'
-      ? profile.weeklyUtilization.label
+    weekly.label &&
+    weekly.label !== 'seven_day' &&
+    weekly.label !== 'weekly'
+      ? weekly.label
       : undefined;
 
   const items: ProfileQuotaBarItem[] = [
@@ -149,13 +158,13 @@ export function selectProfileQuotaWindows(
       key: 'five-hour',
       label: callTranslate(customT, 'usage.fiveHourUsage'),
       customTag: fiveHourTag,
-      window: profile.fiveHourUtilization,
+      window: fiveHour,
     },
     {
       key: 'weekly',
       label: callTranslate(customT, 'usage.weeklyUsage'),
       customTag: weeklyTag,
-      window: profile.weeklyUtilization,
+      window: weekly,
     },
   ];
 
@@ -164,8 +173,8 @@ export function selectProfileQuotaWindows(
     const win = extra[i]!;
     const id = win.windowId ?? win.label;
     if (
-      (id && id === profile.fiveHourUtilization.windowId) ||
-      (id && id === profile.weeklyUtilization.windowId)
+      (id && id === fiveHour.windowId) ||
+      (id && id === weekly.windowId)
     ) {
       continue;
     }
@@ -208,7 +217,7 @@ export function formatGroupScopeTag(
 ): string | null {
   const scopes = new Set<string>();
   for (const p of profiles) {
-    if (p.tokens.status === 'available' || p.tokens.status === 'zero') {
+    if (p.tokens && (p.tokens.status === 'available' || p.tokens.status === 'zero')) {
       if (p.tokens.scope) scopes.add(p.tokens.scope);
     }
   }
