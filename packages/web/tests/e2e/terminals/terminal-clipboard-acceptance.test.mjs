@@ -264,12 +264,24 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
     };
     window.sent = [];
   });
+  await page.evaluate(() => {
+    window.emit({ type: 'terminal.replay', terminalId: 'term-a', reset: true,
+      data: 'Manual selection fixture\r\nREPLAY_ONLY_MARKER\r\n' });
+    window.emit({ type: 'terminal.output', terminalId: 'term-a', data: 'LIVE_ONLY_MARKER\r\n' });
+  });
+  await page.waitForFunction(() => {
+    const buffer = window.terminals[0].buffer.active;
+    return buffer.getLine(1)?.translateToString(true) === 'REPLAY_ONLY_MARKER' &&
+      buffer.getLine(2)?.translateToString(true) === 'LIVE_ONLY_MARKER';
+  });
   const archive = 'Older than the renderer\nidentical\nidentical\n  indent  世界 🚀\nCurrent output';
   await page.keyboard.press('Control+a');
   assert.ok((await selection()).includes('Manual selection'));
   await page.keyboard.press('Control+Shift+c');
   await assertClip(archive);
+  await feedback.filter({ hasText: 'Screen-only output may be missing.' }).waitFor({ timeout: 3000 });
   assert.equal(await selection(), '');
+  await page.evaluate(() => { window.clipboardStore = 'before menu copy'; });
   await openMenu();
   await copyAll.click();
   await page.waitForFunction(() => window.clipboardCalls.filter(c => c.text?.startsWith('Older')).length === 2);
@@ -310,6 +322,9 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
   assert.equal(await clip(), archive, 'A stale reply after switching terminals leaves clipboard intact');
   await write(1, '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[7mAlternate response\x1b[0m');
   assert.equal(await drag(1, 0, 0, 18), '', 'Plain mouse gestures remain available to the application');
+  await openMenu();
+  assert.equal(await copy.isDisabled(), true);
+  assert.match(await menu.getAttribute('aria-description') ?? '', /Hold Shift/);
   await page.keyboard.press('Control+Shift+c');
   await page.waitForFunction(() => document.querySelector('.wb-pane-feedback')?.textContent.includes('Hold Shift'));
   const alt = await drag(1, 0, 0, 18, true);

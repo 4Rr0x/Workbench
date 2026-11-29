@@ -149,7 +149,7 @@ export function TerminalView({
   const clipboardRef = useRef<TerminalClipboard | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const [search, setSearch] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; hasSelection: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; hasSelection: boolean; mouseReporting: boolean } | null>(null);
   const menuOpen = useRef(false);
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const feedbackTimer = useRef<number>();
@@ -606,7 +606,10 @@ export function TerminalView({
     fitRef.current = fit;
     const openMenu = (x: number, y: number) => {
       menuOpen.current = true;
-      setMenu({ x, y, hasSelection: clipboard.canCopySelection() });
+      setMenu({
+        x, y, hasSelection: clipboard.canCopySelection(),
+        mouseReporting: terminal.modes.mouseTrackingMode !== 'none',
+      });
     };
     const onContextMenu = (event: MouseEvent) => {
       if (!activeRef.current) return;

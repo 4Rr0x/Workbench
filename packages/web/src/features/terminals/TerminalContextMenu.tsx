@@ -6,13 +6,15 @@ interface Props {
   x: number;
   y: number;
   hasSelection: boolean;
+  mouseReporting: boolean;
   onCopy: () => void;
   onCopyAll: () => void;
   onClose: (restoreFocus: boolean) => void;
 }
 
-export function TerminalContextMenu({ x, y, hasSelection, onCopy, onCopyAll, onClose }: Props): JSX.Element {
+export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy, onCopyAll, onClose }: Props): JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
+  const selectionHint = mouseReporting && !hasSelection ? t('agency.ui.selectWithShift') : undefined;
 
   useLayoutEffect(() => {
     const menu = menuRef.current!;
@@ -40,12 +42,14 @@ export function TerminalContextMenu({ x, y, hasSelection, onCopy, onCopyAll, onC
       className="wb-context-menu wb-terminal-context-menu"
       role="menu"
       aria-label={t('agency.ui.copy')}
+      aria-description={selectionHint}
+      title={selectionHint}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
         event.stopPropagation();
         if (event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
           event.preventDefault();
-          if (hasSelection) onCopy();
+          onCopy();
           onClose(true);
           return;
         }

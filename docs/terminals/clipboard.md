@@ -1,6 +1,12 @@
 # Terminal selection and clipboard
 
-Right-click inside a terminal to open **Copy** and **Copy all**. **Copy** is enabled when that terminal has a selection. Drag across text to select it. When a terminal application captures the mouse, hold **Shift** on Linux or Windows while dragging to let xterm select the text. Application highlights and search decorations can appear without a text selection.
+Right-click inside a terminal to open **Copy** and **Copy all**. **Copy** is enabled when xterm has a selection. Here is how the selection starts:
+
+- When mouse reporting is off, an ordinary drag selects text in xterm.
+- When mouse reporting is on, ordinary drags go to the application. Hold **Shift** on Linux or Windows while dragging to select text in xterm. With no selection, the copy menu tooltip and **Ctrl+Shift+C** feedback show the supported gesture.
+- Application-owned highlights and search decorations can appear without a text selection. **Copy** and **Ctrl+Shift+C** read xterm's current selection.
+
+While output streams, xterm can preserve a selection if its cells remain available. When a program redraws selected cells, copying reads the text xterm reports at the moment you invoke the action. A buffer switch or reset replay clears the selection. An in-progress clipboard write uses the text captured when copying started.
 
 ## Keyboard shortcuts
 
@@ -25,7 +31,9 @@ Successful **Copy** clears the copied selection if it still belongs to the same 
 
 **Copy all** collects the terminal's available [persistent history](history.md) in order, including recorded output beyond the 42,000-line live scrollback. It captures a boundary when the server handles the first copy request. Output after that boundary remains available to the next copy. Select all highlights the live buffer and uses the same boundary when you actually copy. A terminal with no recorded output uses its current live buffer.
 
-The archive already contains the recorded output that made the live buffer. Copy all uses the archive once, so overlapping terminal scrollback is never appended and repeated output is preserved. Output that only survives in a replay checkpoint cannot be matched to archive lines by the current storage format. For alternate-screen applications, archived output is a text transcript of emitted redraws. It can repeat or omit parts of a previously rendered screen. Feedback identifies partial history and redraw limitations.
+Copy all uses the archive once. This preserves repeated output and avoids duplicating overlapping scrollback. Visible output can be absent from a populated archive, including output emitted before recording began or captured only by the supervisor while the backend was offline. A renderer restore displays the replay checkpoint and does not import it into the archive. The archive's line positions cannot be matched safely to the replay byte offsets. The completion message warns that screen-only output may be missing.
+
+The first copy request flushes queued history and captures any remaining partial line with the retained boundary. New output after that boundary is excluded. If a page has been pruned or cannot be read, the copy advances through the original range and reports known loss. Full-screen redraws appear as a transcript that can repeat or omit parts of earlier screens.
 
 The text clipboard limit is 25 million UTF-16 code units. Workbench rejects oversized copies and leaves the clipboard contents intact. The history drawer can still copy loaded pages. Workbench has no terminal archive export-to-file action.
 
