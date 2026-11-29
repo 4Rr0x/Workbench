@@ -24,14 +24,20 @@ import {
   type UsageStatusReason,
   type WindowUtilization,
 } from '@anvilary/workbench-shared';
-import { agentStatusDir } from '../../shared/app-paths.js';
+import { agentStatusDir, integrationsDir } from '../../shared/app-paths.js';
 import { planWindowsOfRecord } from '../plan-limits.js';
 import { statusLineStateOf } from '../antigravity/settings.js';
-import { STATUS_LINE_READABLE_VERSIONS } from '../antigravity/statusline-script.js';
 import {
+  STATUS_LINE_READABLE_VERSIONS,
+  statusLineFragment,
+  statusLineScriptPath,
+} from '../antigravity/statusline-script.js';
+import {
+  filterActiveAccountRecords,
   matchStatusRecordAttribution,
   partitionQuotaWindows,
   profileHomeHashes,
+  type AttributedRecordEntry,
 } from './attribution.js';
 import type { DiscoveredProfile } from './discovery.js';
 
@@ -41,6 +47,8 @@ const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 
 export interface AntigravityCollectionOptions {
   readonly statusDir?: string;
+  readonly integrationsPath?: string;
+  readonly siblingProfileIds?: ReadonlySet<string>;
   readonly nowMs?: number;
 }
 
@@ -194,10 +202,7 @@ export function readAgyStatusLineForProfile(
     const bounded = dated.slice(0, MAX_STATUS_FILES);
 
     const hashes = profileHomeHashes(profile);
-    let mergedWindows: PlanLimitWindow[] = [];
-    let newestRecord: Record<string, unknown> | null = null;
-    let newestAt = 0;
-    let hasAnyRecord = false;
+    const candidateEntries: AttributedRecordEntry[] = [];
 
     for (const entry of bounded) {
       try {
@@ -207,28 +212,32 @@ export function readAgyStatusLineForProfile(
         const convId = typeof parsed['conversationId'] === 'string' ? parsed['conversationId'] : '';
         if (!convId) continue;
 
-        const decision = matchStatusRecordAttribution(parsed, profile, hashes);
+        const decision = matchStatusRecordAttribution(parsed, profile, hashes, options.siblingProfileIds);
         if (decision === 'mismatched') continue;
         if (decision === 'legacy-untagged' && !hasAgyConversationInProfile(profile.profileDir, convId)) {
           continue;
         }
 
-        hasAnyRecord = true;
         const recordAt = num(parsed['at']) ?? entry.mtimeMs;
-        if (recordAt >= newestAt) {
-          newestAt = recordAt;
-          newestRecord = parsed;
-        }
-        const windows = planWindowsOfRecord(parsed);
-        if (windows && windows.length > 0) {
-          mergedWindows = mergePlanLimitWindows(mergedWindows, windows);
-        }
+        candidateEntries.push({ record: parsed, recordAt });
       } catch {
         // Ignore corrupted or partial statusline JSON.
       }
     }
 
-    if (!hasAnyRecord || newestRecord === null) return empty;
+    candidateEntries.sort((a, b) => b.recordAt - a.recordAt);
+    const activeEntries = filterActiveAccountRecords(candidateEntries);
+    if (activeEntries.length === 0) return empty;
+
+    const newestRecord = activeEntries[0]!.record;
+    const newestAt = activeEntries[0]!.recordAt;
+    let mergedWindows: PlanLimitWindow[] = [];
+    for (const activeEntry of activeEntries) {
+      const windows = planWindowsOfRecord(activeEntry.record);
+      if (windows && windows.length > 0) {
+        mergedWindows = mergePlanLimitWindows(mergedWindows, windows);
+      }
+    }
 
     const modelRec = asRecord(newestRecord['model']);
     const model =
@@ -408,6 +417,13 @@ export function collectAntigravityUsage(
   }
 
   const settings = readAgySettings(profile.profileDir);
+  const scriptPath = statusLineScriptPath(options.integrationsPath ?? integrationsDir());
+  const statusLineSetup = {
+    state: settings.statusLineState,
+    settingsPath: path.join(profile.profileDir, '.gemini', 'antigravity-cli', 'settings.json'),
+    scriptPath,
+    fragment: statusLineFragment(scriptPath, process.platform),
+  };
   const statusLine = readAgyStatusLineForProfile(profile, options);
   const model = statusLine.model ?? settings.model;
   const inferredVendor = inferModelProvider(model);
@@ -475,6 +491,7 @@ export function collectAntigravityUsage(
     isStale: anyStale || undefined,
     telemetryOrigin,
     statusLineState: settings.statusLineState,
+    statusLineSetup,
     statusReason,
     fiveHourUtilization: statusLine.fiveHour,
     weeklyUtilization: statusLine.weekly,

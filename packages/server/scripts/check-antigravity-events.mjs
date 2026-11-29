@@ -1542,7 +1542,8 @@ const statusRecord = (id, over = {}) => ({
   check('11 escribe <id>.json con v 3, el permiso pendiente, el modo y la ventana',
     written?.v === 3 && written.conversationId === U(500) && written.toolConfirmationPending === true && written.cycleMode === 'plan' &&
     written.agentState === 'tool_use' && written.contextWindow?.size === 1048576 && written.model?.effort === 'medium' &&
-    typeof written.homeHash === 'string' && /^[0-9a-f]{16}$/.test(written.homeHash), text);
+    typeof written.homeHash === 'string' && /^[0-9a-f]{16}$/.test(written.homeHash) &&
+    typeof written.accountHash === 'string' && /^[0-9a-f]{16}$/.test(written.accountHash), text);
   // El email, el plan, el costo, la carpeta y el titulo, nunca. De la cuota, solo nombre, uso y reinicio (hito 47).
   for (const secret of ['developer@email.com', '0.9378', '560580', 'PlanInventado', '1.23', 'carpeta-secreta', 'Titulo Inventado', '.gemini', 'antigravity\\\\brain']) {
     check(`11 el archivo no guarda ${secret}`, !text.includes(secret));
@@ -1555,7 +1556,7 @@ const statusRecord = (id, over = {}) => ({
   check('11 (hito 47) la ventana de la cuota la lee el medidor del plan', planWindowsOfRecord(written)?.[0]?.id === 'gemini-weekly');
   check('11 de las claves recibidas guarda solo los nombres',
     Array.isArray(written?.keys) && written.keys.includes('email') && written.keys.includes('cycle_mode') && same(Object.keys(written ?? {}).sort(),
-      ['agentState', 'at', 'cliVersion', 'contextWindow', 'conversationId', 'cycleMode', 'homeHash', 'keys', 'model', 'planLimits', 'profileId', 'toolConfirmationPending', 'v'].sort()), show(written && Object.keys(written)));
+      ['accountHash', 'agentState', 'at', 'cliVersion', 'contextWindow', 'conversationId', 'cycleMode', 'homeHash', 'keys', 'model', 'planLimits', 'profileId', 'toolConfirmationPending', 'v'].sort()), show(written && Object.keys(written)));
   check('11 lo que escribe el script lo lee el servidor', parseStatusRecord(written, U(500))?.cycleMode === 'plan');
   check('11 un registro de la version 1 del script se sigue leyendo', parseStatusRecord({ ...written, v: 1, planLimits: undefined }, U(500))?.cycleMode === 'plan');
 

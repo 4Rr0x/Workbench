@@ -22,10 +22,14 @@ import {
   type UsageStatusReason,
   type WindowUtilization,
 } from '@anvilary/workbench-shared';
-import { agentStatusDir } from '../../shared/app-paths.js';
+import { agentStatusDir, integrationsDir } from '../../shared/app-paths.js';
 import { planWindowsOfRecord } from '../plan-limits.js';
 import { claudeStatusLineStateOf } from '../claude-code/statusline-settings.js';
-import { CLAUDE_STATUS_LINE_READABLE_VERSIONS } from '../claude-code/statusline-script.js';
+import {
+  CLAUDE_STATUS_LINE_READABLE_VERSIONS,
+  claudeStatusLineFragment,
+  claudeStatusLineScriptPath,
+} from '../claude-code/statusline-script.js';
 import {
   matchStatusRecordAttribution,
   partitionQuotaWindows,
@@ -37,12 +41,16 @@ const MAX_STATUS_FILES = 200;
 const STATUS_MAX_BYTES = 64 * 1024;
 const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 const MAX_PROJECT_DIRS = 128;
+const MAX_EXACT_DELTA_FILES = 16;
+const MAX_EXACT_DELTA_FILE_BYTES = 512 * 1024;
 const MAX_RECENT_JSONL_SESSIONS = 4;
 const JSONL_TAIL_MAX_BYTES = 64 * 1024;
 const CACHE_STALE_GAP_MS = 12 * 60 * 60 * 1000;
 
 export interface ClaudeCollectionOptions {
   readonly statusDir?: string;
+  readonly integrationsPath?: string;
+  readonly siblingProfileIds?: ReadonlySet<string>;
   readonly nowMs?: number;
 }
 
@@ -203,6 +211,7 @@ interface SessionJsonlMeta {
   sessionId: string;
   filePath: string;
   mtimeMs: number;
+  size: number;
 }
 
 /** Enumerates `.jsonl` session files under `<profileDir>/projects` sorted newest-first without deep unbounded recursion. */
@@ -229,7 +238,7 @@ function listClaudeProjectSessions(profileDir: string): {
           try {
             const st = fs.statSync(filePath);
             if (st.isFile() && st.size > 0) {
-              sessions.push({ sessionId, filePath, mtimeMs: st.mtimeMs });
+              sessions.push({ sessionId, filePath, mtimeMs: st.mtimeMs, size: st.size });
             }
           } catch {
             // Skip unreadable session file.
@@ -247,24 +256,35 @@ function listClaudeProjectSessions(profileDir: string): {
   return { sessions, sessionIds };
 }
 
-/** Reads deduplicated assistant message token counts from a single Claude session JSONL (tail-bounded). */
-function readSessionJsonlTokens(filePath: string): {
+/**
+ * Reads deduplicated assistant message token counts from a Claude session JSONL.
+ * When `afterTimestampMs` is supplied, reads the file cleanly and filters individual
+ * messages strictly by `parsed.timestamp > afterTimestampMs` so pre-cache turns in
+ * multi-day sessions are never double-counted.
+ */
+function readSessionJsonlTokens(
+  filePath: string,
+  options: { fullRead?: boolean; afterTimestampMs?: number | null } = {},
+): {
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
   model: string | null;
+  truncatedTail: boolean;
 } {
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
   let model: string | null = null;
+  let truncatedTail = false;
 
   try {
     const st = fs.statSync(filePath);
     if (!st.isFile() || st.size === 0) {
-      return { inputTokens, outputTokens, cachedTokens, model };
+      return { inputTokens, outputTokens, cachedTokens, model, truncatedTail };
     }
-    const readSize = Math.min(st.size, JSONL_TAIL_MAX_BYTES);
+    const readSize = options.fullRead ? st.size : Math.min(st.size, JSONL_TAIL_MAX_BYTES);
+    truncatedTail = !options.fullRead && st.size > readSize;
     const fd = fs.openSync(filePath, 'r');
     let chunk = '';
     try {
@@ -276,7 +296,7 @@ function readSessionJsonlTokens(filePath: string): {
     }
 
     const lines = chunk.split('\n');
-    const startIdx = st.size > readSize ? 1 : 0;
+    const startIdx = truncatedTail ? 1 : 0;
     const perMessage = new Map<string, { inT: number; outT: number; cacheT: number }>();
 
     for (let i = startIdx; i < lines.length; i++) {
@@ -289,6 +309,15 @@ function readSessionJsonlTokens(filePath: string): {
         continue;
       }
       if (!parsed || parsed['isSidechain'] === true) continue;
+
+      if (typeof options.afterTimestampMs === 'number' && Number.isFinite(options.afterTimestampMs)) {
+        const rawTs = parsed['timestamp'];
+        const entryTs = typeof rawTs === 'string' ? Date.parse(rawTs) : Number.NaN;
+        if (!Number.isFinite(entryTs) || entryTs <= options.afterTimestampMs) {
+          continue;
+        }
+      }
+
       const msg = asRecord(parsed['message']);
       if (!msg) continue;
       if (typeof msg['model'] === 'string' && msg['model'].trim()) {
@@ -306,6 +335,7 @@ function readSessionJsonlTokens(filePath: string): {
 
       const msgKey =
         (typeof msg['id'] === 'string' && msg['id']) ||
+        (typeof parsed['requestId'] === 'string' && parsed['requestId']) ||
         (typeof parsed['uuid'] === 'string' && parsed['uuid']) ||
         `line-${i}`;
 
@@ -324,7 +354,7 @@ function readSessionJsonlTokens(filePath: string): {
     // Ignore session read error.
   }
 
-  return { inputTokens, outputTokens, cachedTokens, model };
+  return { inputTokens, outputTokens, cachedTokens, model, truncatedTail };
 }
 
 /** Reads Claude Code plan limits from statusline files attributed strictly to this profile. */
@@ -386,7 +416,7 @@ export function readClaudeStatusLineLimits(
         }
 
         if (profile && profileHashes) {
-          const decision = matchStatusRecordAttribution(parsed, profile, profileHashes);
+          const decision = matchStatusRecordAttribution(parsed, profile, profileHashes, options.siblingProfileIds);
           if (decision === 'mismatched') continue;
           if (decision === 'legacy-untagged') {
             const sid = typeof parsed['sessionId'] === 'string' ? parsed['sessionId'].toLowerCase() : '';
@@ -476,6 +506,13 @@ export function collectClaudeUsage(
   }
 
   const statusLineState = readClaudeProfileStatusLineState(profile.profileDir);
+  const scriptPath = claudeStatusLineScriptPath(options.integrationsPath ?? integrationsDir());
+  const statusLineSetup = {
+    state: statusLineState,
+    settingsPath: path.join(profile.profileDir, 'settings.json'),
+    scriptPath,
+    fragment: claudeStatusLineFragment(scriptPath, process.platform),
+  };
   const { sessions, sessionIds } = listClaudeProjectSessions(profile.profileDir);
   const limits = readClaudeStatusLineLimits(profile, sessionIds, options);
   const stats = parseClaudeStatsCache(path.join(profile.profileDir, 'stats-cache.json'));
@@ -494,30 +531,47 @@ export function collectClaudeUsage(
 
   if (stats.tokens.status === 'available' || stats.tokens.status === 'zero') {
     if (cacheIsStale) {
-      const sample = postCacheSessions.slice(0, MAX_RECENT_JSONL_SESSIONS);
-      let deltaIn = 0;
-      let deltaOut = 0;
-      let deltaCache = 0;
-      for (const s of sample) {
-        const parsed = readSessionJsonlTokens(s.filePath);
-        deltaIn += parsed.inputTokens;
-        deltaOut += parsed.outputTokens;
-        deltaCache += parsed.cachedTokens;
-        if (!lastModel && parsed.model) lastModel = parsed.model;
+      const canComputeExactDelta =
+        postCacheSessions.length <= MAX_EXACT_DELTA_FILES &&
+        postCacheSessions.every((s) => s.size <= MAX_EXACT_DELTA_FILE_BYTES);
+
+      if (canComputeExactDelta) {
+        let deltaIn = 0;
+        let deltaOut = 0;
+        let deltaCache = 0;
+        for (const s of postCacheSessions) {
+          const parsed = readSessionJsonlTokens(s.filePath, {
+            fullRead: true,
+            afterTimestampMs: cutoffMs,
+          });
+          deltaIn += parsed.inputTokens;
+          deltaOut += parsed.outputTokens;
+          deltaCache += parsed.cachedTokens;
+          if (!lastModel && parsed.model) lastModel = parsed.model;
+        }
+        const latestPostMtime = Math.floor(postCacheSessions[0]!.mtimeMs);
+        tokens = {
+          ...stats.tokens,
+          inputTokens: (stats.tokens.inputTokens ?? 0) + deltaIn,
+          outputTokens: (stats.tokens.outputTokens ?? 0) + deltaOut,
+          cachedInputTokens: (stats.tokens.cachedInputTokens ?? 0) + deltaCache,
+          totalTokens: (stats.tokens.totalTokens ?? 0) + deltaIn + deltaOut + deltaCache,
+          scope: 'account-cache',
+          sessionsSampled: postCacheSessions.length,
+          totalPostCacheSessions: postCacheSessions.length,
+          observedAt: latestPostMtime,
+        };
+        tokensObservedAt = latestPostMtime;
+      } else {
+        // Large backlog (>16 files or >512KB files): preserve exact cache total and mark stale/partial instead of folding an incomplete tail.
+        tokens = {
+          ...stats.tokens,
+          scope: 'account-cache',
+          totalPostCacheSessions: postCacheSessions.length,
+          isPartial: true,
+          isStale: true,
+        };
       }
-      const latestPostMtime = Math.floor(postCacheSessions[0]!.mtimeMs);
-      tokens = {
-        ...stats.tokens,
-        inputTokens: (stats.tokens.inputTokens ?? 0) + deltaIn,
-        outputTokens: (stats.tokens.outputTokens ?? 0) + deltaOut,
-        cachedInputTokens: (stats.tokens.cachedInputTokens ?? 0) + deltaCache,
-        totalTokens: (stats.tokens.totalTokens ?? 0) + deltaIn + deltaOut + deltaCache,
-        scope: 'account-cache',
-        sessionsSampled: sample.length,
-        observedAt: latestPostMtime,
-        isStale: postCacheSessions.length > MAX_RECENT_JSONL_SESSIONS,
-      };
-      tokensObservedAt = latestPostMtime;
       telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache-and-jsonl';
     } else {
       telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache';
@@ -527,15 +581,18 @@ export function collectClaudeUsage(
     let inT = 0;
     let outT = 0;
     let cacheT = 0;
+    let anyTruncated = false;
     for (const s of sample) {
-      const parsed = readSessionJsonlTokens(s.filePath);
+      const parsed = readSessionJsonlTokens(s.filePath, { fullRead: s.size <= JSONL_TAIL_MAX_BYTES });
       inT += parsed.inputTokens;
       outT += parsed.outputTokens;
       cacheT += parsed.cachedTokens;
+      if (parsed.truncatedTail) anyTruncated = true;
       if (!lastModel && parsed.model) lastModel = parsed.model;
     }
     const total = inT + outT + cacheT;
     const newestMtime = Math.floor(sessions[0]!.mtimeMs);
+    const partialSample = sessions.length > MAX_RECENT_JSONL_SESSIONS || anyTruncated;
     tokens = {
       status: total === 0 ? 'zero' : 'available',
       inputTokens: inT,
@@ -544,8 +601,10 @@ export function collectClaudeUsage(
       totalTokens: total,
       scope: 'recent-sessions',
       sessionsSampled: sample.length,
+      totalPostCacheSessions: sessions.length,
+      isPartial: partialSample || undefined,
       observedAt: newestMtime,
-      isStale: sessions.length > MAX_RECENT_JSONL_SESSIONS,
+      isStale: partialSample || undefined,
     };
     tokensObservedAt = newestMtime;
     telemetryOrigin = limits.hasAnyRecord ? 'statusline' : 'stats-cache-and-jsonl';
@@ -612,6 +671,7 @@ export function collectClaudeUsage(
     isStale,
     telemetryOrigin,
     statusLineState,
+    statusLineSetup,
     statusReason,
     fiveHourUtilization: limits.fiveHour,
     weeklyUtilization: limits.weekly,

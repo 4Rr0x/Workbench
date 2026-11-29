@@ -6,7 +6,7 @@
  * collection errors, unsupported metrics, stale observations, and expired windows.
  */
 
-import type { StatusLineState } from './agents.js';
+import type { StatusLineSetupInfo, StatusLineState } from './agents.js';
 
 export type MetricStatus = 'available' | 'zero' | 'unavailable' | 'unsupported' | 'error';
 
@@ -64,8 +64,12 @@ export interface TokenUsageMetrics {
   readonly reasoningOutputTokens?: number;
   /** Scope of the recorded tokens so single-turn/session values are never misread as account lifetime totals. */
   readonly scope?: TokenScope;
-  /** Number of sessions included when scope is bounded/recent sessions. */
+  /** Number of sessions included when scope is bounded/recent sessions or complete post-cache delta. */
   readonly sessionsSampled?: number;
+  /** Number of post-cache or session files discovered when a complete sum was not computed. */
+  readonly totalPostCacheSessions?: number;
+  /** True when the reported token count represents a bounded or incomplete sample. */
+  readonly isPartial?: boolean;
   /** Epoch ms of the token observation when distinct from profile observedAt. */
   readonly observedAt?: number;
   /** True when token telemetry is known to lag behind newer local session activity. */
@@ -101,6 +105,7 @@ export interface AgentProfileUsage {
   readonly isStale?: boolean;
   readonly telemetryOrigin?: TelemetryOrigin;
   readonly statusLineState?: StatusLineState | 'unsupported';
+  readonly statusLineSetup?: StatusLineSetupInfo;
   readonly statusReason?: UsageStatusReason;
   readonly fiveHourUtilization: WindowUtilization;
   readonly weeklyUtilization: WindowUtilization;
@@ -121,8 +126,16 @@ export interface ProviderUsageSummary {
   readonly profileCount: number;
   readonly availableCount: number;
   readonly totalTokens: number;
+  readonly tokenScope?: TokenScope | 'mixed';
   readonly totalCostUSD?: number;
   readonly status: 'healthy' | 'degraded' | 'unavailable' | 'missing';
+}
+
+export interface TokenScopeBreakdown {
+  readonly accountTokens: number;
+  readonly sessionTokens: number;
+  readonly latestTurnTokens: number;
+  readonly hasMixedScopes: boolean;
 }
 
 export interface AggregatedUsageSummary {
@@ -134,6 +147,7 @@ export interface AggregatedUsageSummary {
   readonly totalOutputTokens: number;
   readonly totalCachedTokens: number;
   readonly totalCostUSD: number;
+  readonly scopeBreakdown?: TokenScopeBreakdown;
   readonly lastRefresh: number;
   readonly status: 'ok' | 'partial' | 'error';
 }

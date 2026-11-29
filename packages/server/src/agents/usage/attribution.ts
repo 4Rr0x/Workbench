@@ -42,24 +42,72 @@ export type AttributionDecision = 'matched' | 'mismatched' | 'legacy-untagged';
 
 /**
  * Evaluates whether a statusline record belongs to a target profile.
- * Records containing `homeHash` or `profileId` from another account are strictly rejected (`mismatched`)
- * so accounts never leak across profiles even when written to the shared agent-status directory.
+ * - Rejects any record whose `homeHash` disagrees with the profile directory.
+ * - Rejects any record whose `profileId` disagrees with the profile (unless explicitly shared sibling).
+ * - Rejects when environment-provided `profileId` disagrees with canonical `homeHash`.
  */
 export function matchStatusRecordAttribution(
   record: Record<string, unknown>,
   profile: Pick<DiscoveredProfile, 'profileId' | 'profileDir' | 'canonicalDir'>,
   profileHashes: ReadonlySet<string>,
+  siblingProfileIds?: ReadonlySet<string>,
 ): AttributionDecision {
   const rawHomeHash = typeof record['homeHash'] === 'string' && record['homeHash'].length > 0 ? record['homeHash'] : null;
   const rawProfileId = typeof record['profileId'] === 'string' && record['profileId'].length > 0 ? record['profileId'] : null;
 
+  const profileIdMatches = (pid: string): boolean =>
+    pid === profile.profileId || Boolean(siblingProfileIds?.has(pid));
+
   if (rawHomeHash !== null) {
-    return profileHashes.has(rawHomeHash) ? 'matched' : 'mismatched';
+    if (!profileHashes.has(rawHomeHash)) return 'mismatched';
+    if (rawProfileId !== null && !profileIdMatches(rawProfileId)) return 'mismatched';
+    return 'matched';
   }
   if (rawProfileId !== null) {
-    return rawProfileId === profile.profileId ? 'matched' : 'mismatched';
+    return profileIdMatches(rawProfileId) ? 'matched' : 'mismatched';
   }
   return 'legacy-untagged';
+}
+
+export interface AttributedRecordEntry {
+  readonly record: Record<string, unknown>;
+  readonly recordAt: number;
+}
+
+/**
+ * Prevents cross-account contamination after an account switch within the same profile directory.
+ * Assumes `entries` are sorted newest-first by `recordAt`. When the active account carries an
+ * `accountHash`, historical records from a different `accountHash` (or records predating any
+ * account-switch boundary) are excluded cleanly.
+ */
+export function filterActiveAccountRecords<T extends AttributedRecordEntry>(
+  entries: readonly T[],
+): T[] {
+  if (entries.length === 0) return [];
+  let activeAccountHash: string | null = null;
+  for (const entry of entries) {
+    const h = entry.record['accountHash'];
+    if (typeof h === 'string' && h.length > 0) {
+      activeAccountHash = h;
+      break;
+    }
+  }
+  if (activeAccountHash === null) return [...entries];
+
+  const kept: T[] = [];
+  for (const entry of entries) {
+    const h = entry.record['accountHash'];
+    if (typeof h === 'string' && h.length > 0) {
+      if (h !== activeAccountHash) {
+        // Reached records from an earlier signed-in account; stop before contaminating windows.
+        break;
+      }
+      kept.push(entry);
+    } else {
+      kept.push(entry);
+    }
+  }
+  return kept;
 }
 
 export function isFiveHourWindow(win: Pick<PlanLimitWindow, 'id' | 'minutes'>): boolean {

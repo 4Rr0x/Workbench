@@ -570,22 +570,40 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
       profileDir: '/home/user/.claude',
       canonicalDir: '/home/user/.claude',
       isSharedStorage: false,
-      availability: 'missing',
-      collectionStatus: 'missing',
-      collectionError: 'No local session history found in ~/.claude',
+      availability: 'available',
+      collectionStatus: 'partial',
+      statusLineState: 'missing',
+      statusReason: 'statusline_missing',
+      statusLineSetup: {
+        state: 'missing',
+        settingsPath: '~/.claude/settings.json',
+        scriptPath: '~/.config/workbench/integrations/claude-code-statusline.mjs',
+        fragment: '{\n  "statusLine": {\n    "type": "command",\n    "command": "node \\"~/.config/workbench/integrations/claude-code-statusline.mjs\\""\n  }\n}',
+      },
       fiveHourUtilization: { status: 'unavailable', windowMinutes: 300 },
       weeklyUtilization: { status: 'unavailable', windowMinutes: 10080 },
-      tokens: { status: 'unavailable' },
+      tokens: { status: 'available', totalTokens: 500000, scope: 'account-cache', isPartial: true, totalPostCacheSessions: 120 },
       cost: { status: 'unsupported' },
     },
   ];
   await page.locator('.agents-usage-refresh-btn').click();
   await deliver(multiProviderProfiles);
 
-  // Screenshot 7: Multiple providers + custom quota windows, model vendor tag, and token scope
+  // Screenshot 7: Multiple providers + custom quota windows, model vendor tag, token scope, and statusline setup modal
   const multiText = await page.locator('.agents-usage-view').innerText();
   assert.ok(multiText.includes('Model: Anthropic') && multiText.includes('claude-daily') && multiText.includes('Latest turn'));
+  assert.ok(multiText.includes('120 newer sessions not added'));
   await page.screenshot({ path: path.join(artifactDir, '07-multiple-providers.png'), fullPage: true });
+
+  // Open existing StatusLineDialog directly from Settings > Usage CTA
+  const setupBtn = page.locator('.profile-setup-btn').first();
+  await setupBtn.click();
+  const setupDialog = page.locator('[role="dialog"]');
+  await setupDialog.waitFor({ state: 'visible', timeout: 3000 });
+  const setupDialogText = await setupDialog.innerText();
+  assert.ok(setupDialogText.includes('~/.claude/settings.json') && setupDialogText.includes('claude-code-statusline.mjs'));
+  await page.keyboard.press('Escape');
+  await setupDialog.waitFor({ state: 'hidden', timeout: 3000 });
 
   // Screenshot 6: Expanded token details
   await page.locator('.profile-details-toggle').first().click();

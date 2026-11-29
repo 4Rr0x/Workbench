@@ -7575,6 +7575,11 @@ kbd {
 }
 
 .profile-status-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 11px;
   color: var(--ink-3, var(--text-dim));
   background: rgba(255, 255, 255, 0.025);
@@ -7582,6 +7587,14 @@ kbd {
   border-radius: 6px;
   padding: 5px 8px;
   line-height: 1.35;
+}
+
+.profile-setup-btn {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ember, #e07a2c);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .quota-flag-tag {
@@ -7695,7 +7708,8 @@ kbd {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 3px 8px;
   font-size: 11.5px;
   min-width: 0;
 }
@@ -7703,10 +7717,11 @@ kbd {
 .quota-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   color: var(--ink-2, var(--text-dim));
   font-weight: 500;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .quota-severity-tag {

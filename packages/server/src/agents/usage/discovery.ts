@@ -94,8 +94,9 @@ function discoverCodexAccounts(home: string, standardDir: string): MonitoredProf
   const result: MonitoredProfileConfig[] = [];
   for (const entry of listEntries(home)) {
     if (!entry.startsWith('.codex')) continue;
-    const suffix = accountSuffix(entry.slice('.codex'.length));
-    if (suffix === null) continue;
+    const rest = entry.slice('.codex'.length);
+    const suffix = accountSuffix(rest);
+    if (suffix === null || BACKUP_OR_PLUGIN_DIR.test(suffix)) continue;
     const dir = path.join(home, entry);
     if (!isDirectory(dir) || sameDirectory(dir, standardDir)) continue;
     if (!CODEX_ACCOUNT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)))) continue;

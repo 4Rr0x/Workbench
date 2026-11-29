@@ -14,6 +14,7 @@ import type {
   WindowUtilization,
 } from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
+import { StatusLineDialog } from '../conversation/StatusLineDialog.js';
 import type { UsageConnectionLike } from './useAgentsUsage.js';
 import { useAgentsUsage } from './useAgentsUsage.js';
 import {
@@ -21,6 +22,7 @@ import {
   computeQuotaFillClass,
   filterProfiles,
   formatExactNumber,
+  formatGroupScopeTag,
   formatPath,
   formatReset,
   formatResetCountdown,
@@ -47,9 +49,10 @@ const COUNTDOWN_TICK_MS = 30_000;
 
 interface AgentsUsageViewProps {
   connection?: UsageConnectionLike;
+  remoteClient?: boolean;
 }
 
-export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Element {
+export function AgentsUsageView({ connection, remoteClient = false }: AgentsUsageViewProps): JSX.Element {
   const { snapshot, loading, refreshing, error, lastUpdatedAt, refresh } = useAgentsUsage(
     connection,
     true,
@@ -57,6 +60,7 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [activeSetupProfileId, setActiveSetupProfileId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Tick displayed countdowns locally without triggering telemetry collection.
@@ -117,6 +121,11 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
 
     return families.map((fam) => groups[fam]!).filter((g) => g.profiles.length > 0);
   }, [profiles]);
+
+  const activeSetupProfile = useMemo(() => {
+    if (!activeSetupProfileId || !snapshot) return null;
+    return snapshot.profiles.find((p) => p.profileId === activeSetupProfileId) ?? null;
+  }, [activeSetupProfileId, snapshot]);
 
   const toggleGroup = (group: string) => {
     setCollapsedGroups((prev) => ({
@@ -225,12 +234,18 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
                 className="summary-sub"
                 title={formatExactNumber(snapshot.aggregated.totalTokens)}
               >
-                {snapshot.aggregated.totalTokens > 0
-                  ? t('usage.summary.tokensInOut', {
-                      input: formatTokens(snapshot.aggregated.totalInputTokens),
-                      output: formatTokens(snapshot.aggregated.totalOutputTokens),
+                {snapshot.aggregated.scopeBreakdown?.hasMixedScopes
+                  ? t('usage.summary.mixedScopes', {
+                      account: formatTokens(snapshot.aggregated.scopeBreakdown.accountTokens),
+                      session: formatTokens(snapshot.aggregated.scopeBreakdown.sessionTokens),
+                      turn: formatTokens(snapshot.aggregated.scopeBreakdown.latestTurnTokens),
                     })
-                  : t('usage.summary.noTokenTelemetry')}
+                  : snapshot.aggregated.totalTokens > 0
+                    ? t('usage.summary.tokensInOut', {
+                        input: formatTokens(snapshot.aggregated.totalInputTokens),
+                        output: formatTokens(snapshot.aggregated.totalOutputTokens),
+                      })
+                    : t('usage.summary.noTokenTelemetry')}
               </span>
             </div>
           </div>
@@ -317,10 +332,19 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
                         </span>
                       </div>
                       <span className="profile-family-stats">
-                        {t('usage.groupStats', {
-                          available: availableCount,
-                          tokens: formatTokens(group.totalTokens),
-                        })}
+                        {(() => {
+                          const groupScope = formatGroupScopeTag(group.profiles);
+                          return groupScope
+                            ? t('usage.groupStatsScoped', {
+                                available: availableCount,
+                                tokens: formatTokens(group.totalTokens),
+                                scope: groupScope,
+                              })
+                            : t('usage.groupStats', {
+                                available: availableCount,
+                                tokens: formatTokens(group.totalTokens),
+                              });
+                        })()}
                       </span>
                     </button>
 
@@ -332,6 +356,11 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
                             profile={profile}
                             nowMs={nowMs}
                             snapshotTimestamp={displayedTimestamp ?? nowMs}
+                            onConfigureStatusLine={
+                              !remoteClient && profile.statusLineSetup
+                                ? () => setActiveSetupProfileId(profile.profileId)
+                                : undefined
+                            }
                           />
                         ))}
                       </div>
@@ -343,6 +372,21 @@ export function AgentsUsageView({ connection }: AgentsUsageViewProps): JSX.Eleme
           </div>
         </>
       )}
+
+      {activeSetupProfile?.statusLineSetup && (
+        <StatusLineDialog
+          info={activeSetupProfile.statusLineSetup}
+          agentLabel={activeSetupProfile.label}
+          purpose={activeSetupProfile.provider === 'Google' ? 'status' : 'plan-limits'}
+          onRefresh={() => {
+            if (connection && (!connection.getStatus || connection.getStatus() === 'open')) {
+              connection.send({ type: 'agents.refresh' });
+            }
+            refresh(true);
+          }}
+          onClose={() => setActiveSetupProfileId(null)}
+        />
+      )}
     </div>
   );
 }
@@ -351,12 +395,14 @@ interface ProfileUsageCardProps {
   profile: AgentProfileUsage;
   nowMs: number;
   snapshotTimestamp: number;
+  onConfigureStatusLine?: () => void;
 }
 
 function ProfileUsageCard({
   profile,
   nowMs,
   snapshotTimestamp,
+  onConfigureStatusLine,
 }: ProfileUsageCardProps): JSX.Element {
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const anchorMs = profile.observedAt ?? snapshotTimestamp;
@@ -465,6 +511,15 @@ function ProfileUsageCard({
       {!profile.collectionError && statusReasonText && (
         <div className="profile-status-note" role="status">
           <span>{statusReasonText}</span>
+          {onConfigureStatusLine && profile.statusLineState !== 'active' && (
+            <button
+              type="button"
+              className="link-button profile-setup-btn"
+              onClick={onConfigureStatusLine}
+            >
+              {t('usage.configureStatusline')}
+            </button>
+          )}
         </div>
       )}
 
@@ -500,6 +555,11 @@ function ProfileUsageCard({
             <span>{t('usage.detailsToggle')}</span>
             {hasTokenData && tokenScopeLabel && (
               <span className="token-scope-badge">{tokenScopeLabel}</span>
+            )}
+            {hasTokenData && profile.tokens.isPartial && profile.tokens.totalPostCacheSessions !== undefined && profile.tokens.totalPostCacheSessions > 0 && (
+              <span className="token-scope-badge">
+                {t('usage.partialPostCacheNote', { count: profile.tokens.totalPostCacheSessions })}
+              </span>
             )}
           </span>
           <span className="profile-details-preview">

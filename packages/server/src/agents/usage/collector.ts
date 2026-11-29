@@ -3,6 +3,8 @@ import type {
   AgentsUsageSnapshot,
   AggregatedUsageSummary,
   ProviderUsageSummary,
+  TokenScope,
+  TokenScopeBreakdown,
 } from '@anvilary/workbench-shared';
 import { discoverProfiles, type MonitoredProfileConfig } from './discovery.js';
 import { collectCodexUsage } from './codex-collector.js';
@@ -14,6 +16,7 @@ export interface UsageCollectorOptions {
   readonly cacheTtlMs?: number;
   readonly antigravityStatusDir?: string;
   readonly claudeStatusDir?: string;
+  readonly integrationsPath?: string;
   readonly nowMs?: number;
 }
 
@@ -53,28 +56,53 @@ export class AgentsUsageCollector {
   private async collectAll(timestamp: number): Promise<AgentsUsageSnapshot> {
     const effectiveNow = this.options.nowMs ?? timestamp;
     const discovered = discoverProfiles(this.options.configs);
-    const agyOptions = {
-      statusDir: this.options.antigravityStatusDir,
-      nowMs: effectiveNow,
-    };
-    const claudeOptions = {
-      statusDir: this.options.claudeStatusDir,
-      nowMs: effectiveNow,
-    };
+
+    const siblingsByCanonical = new Map<string, Set<string>>();
+    for (const p of discovered) {
+      let set = siblingsByCanonical.get(p.canonicalDir);
+      if (!set) {
+        set = new Set<string>();
+        siblingsByCanonical.set(p.canonicalDir, set);
+      }
+      set.add(p.profileId);
+    }
 
     const profilePromises = discovered.map((profile) => {
+      const siblingProfileIds = siblingsByCanonical.get(profile.canonicalDir);
       try {
         if (profile.profileId.startsWith('codex')) {
           return Promise.resolve(collectCodexUsage(profile));
         } else if (profile.profileId === 'claude-code' || profile.profileId.startsWith('claude')) {
-          return Promise.resolve(collectClaudeUsage(profile, claudeOptions));
+          return Promise.resolve(collectClaudeUsage(profile, {
+            statusDir: this.options.claudeStatusDir,
+            integrationsPath: this.options.integrationsPath,
+            siblingProfileIds,
+            nowMs: effectiveNow,
+          }));
         } else if (profile.profileId.startsWith('agy')) {
-          return Promise.resolve(collectAntigravityUsage(profile, agyOptions));
+          return Promise.resolve(collectAntigravityUsage(profile, {
+            statusDir: this.options.antigravityStatusDir,
+            integrationsPath: this.options.integrationsPath,
+            siblingProfileIds,
+            nowMs: effectiveNow,
+          }));
         } else {
           // Fallback based on defaultProvider
           if (profile.defaultProvider === 'OpenAI') return Promise.resolve(collectCodexUsage(profile));
-          if (profile.defaultProvider === 'Anthropic') return Promise.resolve(collectClaudeUsage(profile, claudeOptions));
-          return Promise.resolve(collectAntigravityUsage(profile, agyOptions));
+          if (profile.defaultProvider === 'Anthropic') {
+            return Promise.resolve(collectClaudeUsage(profile, {
+              statusDir: this.options.claudeStatusDir,
+              integrationsPath: this.options.integrationsPath,
+              siblingProfileIds,
+              nowMs: effectiveNow,
+            }));
+          }
+          return Promise.resolve(collectAntigravityUsage(profile, {
+            statusDir: this.options.antigravityStatusDir,
+            integrationsPath: this.options.integrationsPath,
+            siblingProfileIds,
+            nowMs: effectiveNow,
+          }));
         }
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : String(err);
@@ -130,6 +158,7 @@ export class AgentsUsageCollector {
       availableCount: number;
       totalTokens: number;
       totalCostUSD: number;
+      scopes: Set<TokenScope>;
       hasError: boolean;
       hasTelemetry: boolean;
     }>();
@@ -139,6 +168,10 @@ export class AgentsUsageCollector {
     let totalOutputTokens = 0;
     let totalCachedTokens = 0;
     let totalCostUSD = 0;
+    let accountTokens = 0;
+    let sessionTokens = 0;
+    let latestTurnTokens = 0;
+    const distinctScopes = new Set<TokenScope>();
     let availableProfiles = 0;
     let missingProfiles = 0;
     let anyError = false;
@@ -161,6 +194,7 @@ export class AgentsUsageCollector {
           availableCount: 0,
           totalTokens: 0,
           totalCostUSD: 0,
+          scopes: new Set<TokenScope>(),
           hasError: false,
           hasTelemetry: false,
         });
@@ -185,6 +219,18 @@ export class AgentsUsageCollector {
           totalInputTokens += inp;
           totalOutputTokens += out;
           totalCachedTokens += cached;
+
+          if (p.tokens.scope) {
+            provData.scopes.add(p.tokens.scope);
+            distinctScopes.add(p.tokens.scope);
+            if (p.tokens.scope === 'latest-turn') {
+              latestTurnTokens += tot;
+            } else if (p.tokens.scope === 'session-total' || p.tokens.scope === 'recent-sessions') {
+              sessionTokens += tot;
+            } else {
+              accountTokens += tot;
+            }
+          }
         }
 
         if (p.cost.status === 'available' || p.cost.status === 'zero') {
@@ -207,15 +253,29 @@ export class AgentsUsageCollector {
         status = 'unavailable';
       }
 
+      const tokenScope: TokenScope | 'mixed' | undefined =
+        data.scopes.size > 1 ? 'mixed' : data.scopes.size === 1 ? [...data.scopes][0] : undefined;
+
       return {
         provider,
         profileCount: data.profileCount,
         availableCount: data.availableCount,
         totalTokens: data.totalTokens,
+        tokenScope,
         totalCostUSD: data.totalCostUSD > 0 ? data.totalCostUSD : undefined,
         status,
       };
     });
+
+    const scopeBreakdown: TokenScopeBreakdown | undefined =
+      distinctScopes.size > 0
+        ? {
+            accountTokens,
+            sessionTokens,
+            latestTurnTokens,
+            hasMixedScopes: distinctScopes.size > 1,
+          }
+        : undefined;
 
     const aggregated: AggregatedUsageSummary = {
       totalProfiles: profiles.length,
@@ -226,6 +286,7 @@ export class AgentsUsageCollector {
       totalOutputTokens,
       totalCachedTokens,
       totalCostUSD,
+      scopeBreakdown,
       lastRefresh: timestamp,
       status: anyError ? 'partial' : 'ok',
     };

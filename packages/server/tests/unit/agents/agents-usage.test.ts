@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultMonitoredProfiles, discoverProfiles, getUserHome, type MonitoredProfileConfig } from '../../../src/agents/usage/discovery.js';
@@ -571,7 +571,7 @@ describe('Agents Usage Backend', () => {
         }));
         await child;
 
-        // Stale stats-cache (from 10 days ago) + newer project JSONL in claudeMain
+        // Stale stats-cache ('2020-01-01') + multi-day project JSONL containing pre-cache, streaming, and post-cache entries
         await writeFile(
           join(claudeMain, 'stats-cache.json'),
           JSON.stringify({
@@ -581,10 +581,23 @@ describe('Agents Usage Backend', () => {
         );
         await writeFile(
           join(claudeMain, 'projects', 'proj-1', `${sidMain}.jsonl`),
-          `${JSON.stringify({
-            uuid: 'u1',
-            message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 300, output_tokens: 50, cache_read_input_tokens: 150 } },
-          })}\n`,
+          [
+            JSON.stringify({
+              uuid: 'u0',
+              timestamp: '2019-12-31T20:00:00.000Z',
+              message: { id: 'm0-precache', model: 'claude-opus-5-5', usage: { input_tokens: 9999, output_tokens: 999 } },
+            }),
+            JSON.stringify({
+              uuid: 'u1a',
+              timestamp: '2020-01-02T10:00:00.000Z',
+              message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 300, output_tokens: 10, cache_read_input_tokens: 150 } },
+            }),
+            JSON.stringify({
+              uuid: 'u1b',
+              timestamp: '2020-01-02T10:00:01.000Z',
+              message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 300, output_tokens: 50, cache_read_input_tokens: 150 } },
+            }),
+          ].join('\n') + '\n',
         );
 
         const profiles = discoverProfiles(discovered, { home: fakeHome, env: {}, which: () => null });
@@ -593,16 +606,142 @@ describe('Agents Usage Backend', () => {
 
         assert.equal(mainRes.collectionStatus, 'healthy');
         assert.equal(mainRes.statusLineState, 'active');
+        assert.equal(mainRes.statusLineSetup?.settingsPath, join(claudeMain, 'settings.json'));
         assert.equal(mainRes.fiveHourUtilization.status, 'zero');
         assert.equal(mainRes.fiveHourUtilization.usedPercent, 0);
         assert.equal(mainRes.weeklyUtilization.usedPercent, 27);
-        assert.equal(mainRes.tokens.totalTokens, 1700, 'Must combine stale stats-cache with newer session JSONL delta');
+        assert.equal(mainRes.tokens.totalTokens, 1700, 'Must deduplicate streaming chunks and ignore pre-cache messages');
         assert.equal(mainRes.tokens.sessionsSampled, 1);
 
         assert.equal(workRes.statusLineState, 'other-command');
         assert.equal(workRes.statusReason, 'statusline_other_command');
         assert.equal(workRes.fiveHourUtilization.status, 'unavailable');
         assert.equal(workRes.tokens.status, 'unavailable');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects mismatched WORKBENCH_PROFILE_ID vs HOME, isolates account switches, handles symlinks, and flags large incomplete Claude backlogs', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-closure-edge-'));
+      try {
+        const realA = join(root, 'real-agy01');
+        const linkA = join(root, 'symlink-agy01');
+        const appDir = join(root, 'app');
+        const integrationsDir = join(appDir, 'integrations');
+        const statusDir = join(appDir, 'agent-status', 'antigravity');
+        const agyScript = await installStatusLineScript(integrationsDir);
+        await mkdir(join(realA, '.gemini', 'antigravity-cli', 'brain'), { recursive: true });
+        await symlink(realA, linkA);
+        await writeFile(
+          join(realA, '.gemini', 'antigravity-cli', 'settings.json'),
+          JSON.stringify({ statusLine: { type: 'command', command: `node "${agyScript}"`, stack_with_default: true } }),
+        );
+
+        const nowMs = Date.now();
+        // 1. Account A record earlier
+        const convOld = '11111111-1111-1111-1111-11111111111a';
+        const runOld = execFileAsync(process.execPath, [agyScript], {
+          env: { ...process.env, HOME: realA, WORKBENCH_PROFILE_ID: 'agy01' },
+        });
+        runOld.child.stdin?.end(JSON.stringify({
+          conversation_id: convOld,
+          email: 'account-a@example.com',
+          context_window: { total_input_tokens: 99999, total_output_tokens: 999, current_usage: null },
+          quota: { 'old-daily': { remaining_fraction: 0.1, reset_time: new Date(nowMs + 7200_000).toISOString() } },
+        }));
+        await runOld;
+        await new Promise((r) => setTimeout(r, 15));
+
+        // 2. Spoofed WORKBENCH_PROFILE_ID disagreeing with HOME (profileId='agy02' while HOME=realA) -> must be rejected!
+        const convSpoof = '22222222-2222-2222-2222-22222222222b';
+        const runSpoof = execFileAsync(process.execPath, [agyScript], {
+          env: { ...process.env, HOME: realA, WORKBENCH_PROFILE_ID: 'agy02' },
+        });
+        runSpoof.child.stdin?.end(JSON.stringify({
+          conversation_id: convSpoof,
+          email: 'spoof@example.com',
+          context_window: { total_input_tokens: 77777, total_output_tokens: 77, current_usage: null },
+          quota: { 'spoof-5h': { remaining_fraction: 0.05, reset_time: new Date(nowMs + 3600_000).toISOString() } },
+        }));
+        await runSpoof;
+        await new Promise((r) => setTimeout(r, 15));
+
+        // 3. New signed-in Account B in same realA directory via symlinked HOME
+        const convNew = '33333333-3333-3333-3333-33333333333c';
+        const runNew = execFileAsync(process.execPath, [agyScript], {
+          env: { ...process.env, HOME: linkA, WORKBENCH_PROFILE_ID: 'agy01' },
+        });
+        runNew.child.stdin?.end(JSON.stringify({
+          conversation_id: convNew,
+          email: 'account-b@example.com',
+          context_window: { total_input_tokens: 1500, total_output_tokens: 200, current_usage: null },
+          quota: { 'new-5h': { remaining_fraction: 0.9, reset_time: new Date(nowMs + 3600_000).toISOString() } },
+        }));
+        await runNew;
+
+        const agyUsage = collectAntigravityUsage(
+          {
+            profileId: 'agy01',
+            label: 'AGY 01',
+            defaultProvider: 'Google',
+            provider: 'Google',
+            binaryName: 'agy01',
+            executablePath: '/usr/bin/agy01',
+            profileDir: linkA,
+            canonicalDir: realA,
+            availability: 'available',
+            isSharedStorage: false,
+          },
+          { statusDir, integrationsPath: integrationsDir, nowMs },
+        );
+
+        assert.equal(agyUsage.fiveHourUtilization.usedPercent, 10, 'Must resolve symlinked homeHash cleanly');
+        assert.equal(agyUsage.quotaWindows?.length, 1, 'Must discard older Account A windows and mismatched WORKBENCH_PROFILE_ID records');
+        assert.equal(agyUsage.quotaWindows?.[0]?.windowId, 'new-5h');
+        assert.equal(agyUsage.tokens.totalTokens, 1700);
+        assert.ok(agyUsage.statusLineSetup?.fragment?.includes('stack_with_default'));
+
+        // 4. Backup directories with auth.json must be excluded in discovery
+        const backupRoot = join(root, 'backup-home');
+        await mkdir(join(backupRoot, '.codex-backups'), { recursive: true });
+        await writeFile(join(backupRoot, '.codex-backups', 'auth.json'), '{}');
+        await mkdir(join(backupRoot, '.codex01'), { recursive: true });
+        await writeFile(join(backupRoot, '.codex01', 'auth.json'), '{}');
+        const disc = defaultMonitoredProfiles({ home: backupRoot, env: {}, which: () => null });
+        assert.deepEqual(disc.map((d) => d.profileId), ['codex01']);
+
+        // 5. Large Claude post-cache backlog (>16 files) must NOT fold an incomplete slice into cache total
+        const claudeLarge = join(root, '.claude-large');
+        await mkdir(join(claudeLarge, 'projects', 'p1'), { recursive: true });
+        await writeFile(
+          join(claudeLarge, 'stats-cache.json'),
+          JSON.stringify({ lastComputedDate: '2020-01-01', modelUsage: { m: { inputTokens: 5000, outputTokens: 500, costUSD: 0 } } }),
+        );
+        for (let i = 0; i < 18; i++) {
+          await writeFile(
+            join(claudeLarge, 'projects', 'p1', `00000000-0000-0000-0000-0000000000${String(i).padStart(2, '0')}.jsonl`),
+            `${JSON.stringify({ uuid: `u-${i}`, timestamp: '2020-01-03T00:00:00.000Z', message: { id: `m-${i}`, usage: { input_tokens: 100, output_tokens: 10 } } })}\n`,
+          );
+        }
+        const claudeRes = collectClaudeUsage(
+          {
+            profileId: 'claude-large',
+            label: 'Claude Large',
+            defaultProvider: 'Anthropic',
+            provider: 'Anthropic',
+            binaryName: 'claude',
+            executablePath: '/usr/bin/claude',
+            profileDir: claudeLarge,
+            canonicalDir: claudeLarge,
+            availability: 'available',
+            isSharedStorage: false,
+          },
+          { statusDir: join(appDir, 'agent-status', 'claude-code'), integrationsPath: integrationsDir, nowMs },
+        );
+        assert.equal(claudeRes.tokens.totalTokens, 5500, 'Must preserve exact cache baseline without incomplete tail addition');
+        assert.equal(claudeRes.tokens.isPartial, true);
+        assert.equal(claudeRes.tokens.totalPostCacheSessions, 18);
       } finally {
         await rm(root, { recursive: true, force: true });
       }

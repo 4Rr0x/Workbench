@@ -93,6 +93,13 @@ function resolvedProfileId() {
   return typeof raw === 'string' && PROFILE_ID.test(raw) ? raw : null;
 }
 
+function accountHashOf(email) {
+  if (typeof email !== 'string') return null;
+  const normalized = email.trim().toLowerCase();
+  if (normalized.length === 0) return null;
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
 function minutesOf(name) {
   const lower = name.toLowerCase();
   if (lower.includes('week')) return 10080;
@@ -168,6 +175,7 @@ process.stdin.on('end', () => {
       conversationId: id.toLowerCase(),
       homeHash: canonicalHomeHash(homeDir),
       profileId: resolvedProfileId(),
+      accountHash: accountHashOf(input.email),
       agentState: str(input.agent_state),
       toolConfirmationPending: input.tool_confirmation_pending === true,
       cycleMode: str(input.cycle_mode),

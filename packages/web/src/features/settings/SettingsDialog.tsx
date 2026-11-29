@@ -450,7 +450,7 @@ export function SettingsDialog({
             className="wb-settings-content"
           >
             {activeTab === 'usage' ? (
-              <AgentsUsageView connection={connection} />
+              <AgentsUsageView connection={connection} remoteClient={remoteClient} />
             ) : (
               <div className="wb-settings-panel-inner">
                 <div className="wb-settings-section-header">

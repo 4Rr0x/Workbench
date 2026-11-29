@@ -201,6 +201,25 @@ export function formatTokenScope(
   }
 }
 
+/** Summarizes token scope label across a group of profiles when consistent. */
+export function formatGroupScopeTag(
+  profiles: readonly AgentProfileUsage[],
+  customT?: TranslateFn,
+): string | null {
+  const scopes = new Set<string>();
+  for (const p of profiles) {
+    if (p.tokens.status === 'available' || p.tokens.status === 'zero') {
+      if (p.tokens.scope) scopes.add(p.tokens.scope);
+    }
+  }
+  if (scopes.size !== 1) return null;
+  const only = [...scopes][0]!;
+  if (only === 'latest-turn') return callTranslate(customT, 'usage.scope.latestTurn');
+  if (only === 'session-total') return callTranslate(customT, 'usage.scope.sessionTotal');
+  if (only === 'account-cache') return callTranslate(customT, 'usage.scope.accountCache');
+  return null;
+}
+
 /** Maps machine statusReason to localized user-friendly guidance. */
 export function formatStatusReason(
   profile: Pick<AgentProfileUsage, 'statusReason'>,
