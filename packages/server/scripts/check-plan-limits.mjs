@@ -378,7 +378,7 @@ const limits = (fiveHour, sevenDay) => ({
 
 {
   check('4.1 el script es LF, sin dependencias y dice su version',
-    !CLAUDE_STATUS_LINE_SCRIPT.includes('\r') && CLAUDE_STATUS_LINE_SCRIPT.includes('// version: 1') && !/from '(?!node:)/.test(CLAUDE_STATUS_LINE_SCRIPT));
+    !CLAUDE_STATUS_LINE_SCRIPT.includes('\r') && CLAUDE_STATUS_LINE_SCRIPT.includes('// version: 2') && !/from '(?!node:)/.test(CLAUDE_STATUS_LINE_SCRIPT));
   const app = path.join(root, 'cc-app');
   const integrations = path.join(app, 'integrations');
   const records = path.join(app, 'agent-status', 'claude-code');
@@ -395,11 +395,12 @@ const limits = (fiveHour, sevenDay) => ({
   const text = await readFile(recordFile, 'utf8');
   const record = JSON.parse(text);
   check('4.3 con rate_limits: las dos ventanas, en ms, con su duracion',
-    record.v === 1 && record.sessionId === SESSION && record.planLimits.length === 2 &&
+    record.v === 2 && record.sessionId === SESSION && record.planLimits.length === 2 &&
     same(record.planLimits.map((w) => [w.id, w.minutes, w.usedPercent, w.resetsAt]), [['five_hour', 300, 2, 1792433400000], ['seven_day', 10080, 21, 1792425600000]]),
     show(record.planLimits));
-  check('4.3 guarda solo v, at, sessionId, planLimits y los nombres de las claves',
-    same(Object.keys(record).sort(), ['at', 'keys', 'planLimits', 'sessionId', 'v']) && record.keys.includes('rate_limits'), show(Object.keys(record)));
+  check('4.3 guarda solo v, at, sessionId, homeHash, profileId, planLimits y los nombres de las claves',
+    same(Object.keys(record).sort(), ['at', 'homeHash', 'keys', 'planLimits', 'profileId', 'sessionId', 'v']) && record.keys.includes('rate_limits') &&
+    typeof record.homeHash === 'string' && /^[0-9a-f]{16}$/.test(record.homeHash), show(Object.keys(record)));
   // `keys` trae los nombres de lo que llego (`transcript_path`, `cwd`), nunca sus valores.
   for (const secret of ['carpeta-secreta', '1.2345', 'Haiku', 'claude-haiku', '.claude']) {
     check(`4.3 el registro no guarda ${secret}`, !text.includes(secret));

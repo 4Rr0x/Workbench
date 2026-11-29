@@ -12,6 +12,9 @@ import { collectAntigravityUsage } from './antigravity-collector.js';
 export interface UsageCollectorOptions {
   readonly configs?: readonly MonitoredProfileConfig[];
   readonly cacheTtlMs?: number;
+  readonly antigravityStatusDir?: string;
+  readonly claudeStatusDir?: string;
+  readonly nowMs?: number;
 }
 
 export class AgentsUsageCollector {
@@ -48,21 +51,30 @@ export class AgentsUsageCollector {
   }
 
   private async collectAll(timestamp: number): Promise<AgentsUsageSnapshot> {
+    const effectiveNow = this.options.nowMs ?? timestamp;
     const discovered = discoverProfiles(this.options.configs);
+    const agyOptions = {
+      statusDir: this.options.antigravityStatusDir,
+      nowMs: effectiveNow,
+    };
+    const claudeOptions = {
+      statusDir: this.options.claudeStatusDir,
+      nowMs: effectiveNow,
+    };
 
     const profilePromises = discovered.map((profile) => {
       try {
         if (profile.profileId.startsWith('codex')) {
           return Promise.resolve(collectCodexUsage(profile));
         } else if (profile.profileId === 'claude-code' || profile.profileId.startsWith('claude')) {
-          return Promise.resolve(collectClaudeUsage(profile));
+          return Promise.resolve(collectClaudeUsage(profile, claudeOptions));
         } else if (profile.profileId.startsWith('agy')) {
-          return Promise.resolve(collectAntigravityUsage(profile));
+          return Promise.resolve(collectAntigravityUsage(profile, agyOptions));
         } else {
           // Fallback based on defaultProvider
           if (profile.defaultProvider === 'OpenAI') return Promise.resolve(collectCodexUsage(profile));
-          if (profile.defaultProvider === 'Anthropic') return Promise.resolve(collectClaudeUsage(profile));
-          return Promise.resolve(collectAntigravityUsage(profile));
+          if (profile.defaultProvider === 'Anthropic') return Promise.resolve(collectClaudeUsage(profile, claudeOptions));
+          return Promise.resolve(collectAntigravityUsage(profile, agyOptions));
         }
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : String(err);

@@ -32,10 +32,10 @@ import { STATUS_LINE_SCRIPT_NAME } from './constants.js';
  * anteriores que siguen en `STATUS_LINE_READABLE_VERSIONS`: al actualizar la
  * app, los registros que dejo el script viejo no se pierden.
  */
-export const STATUS_LINE_SCRIPT_VERSION = 2;
+export const STATUS_LINE_SCRIPT_VERSION = 3;
 
-/** Las versiones de registro que el servidor sabe leer. La 2 solo suma `planLimits`. */
-export const STATUS_LINE_READABLE_VERSIONS: readonly number[] = [1, 2];
+/** Las versiones de registro que el servidor sabe leer. La 2 suma `planLimits`; la 3 suma `homeHash` y `profileId`. */
+export const STATUS_LINE_READABLE_VERSIONS: readonly number[] = [1, 2, 3];
 
 /**
  * El script, tal cual se escribe. LF, sin dependencias, ESM.
@@ -61,11 +61,14 @@ export const STATUS_LINE_SCRIPT = `// Agent Workbench: status line de Antigravit
 // carpeta de la app solo estado, modo, modelo y tokens de la conversacion, y de
 // la cuota cuanto queda y cuando se reinicia. No imprime nada, no guarda el
 // email, el plan, el costo, la carpeta ni el titulo, y nunca falla hacia la CLI.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PROFILE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const KEY = /^[a-z0-9_]{1,64}$/;
 const QUOTA_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const MAX_INPUT = 1000000;
@@ -75,6 +78,20 @@ const MAX_QUOTAS = 8;
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v) => (typeof v === 'string' ? v.slice(0, MAX_TEXT) : null);
 const rec = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null);
+
+function canonicalHomeHash(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '') return null;
+  let target = path.resolve(dir);
+  try {
+    target = realpathSync(target);
+  } catch {}
+  return createHash('sha256').update(target).digest('hex').slice(0, 16);
+}
+
+function resolvedProfileId() {
+  const raw = process.env.WORKBENCH_PROFILE_ID;
+  return typeof raw === 'string' && PROFILE_ID.test(raw) ? raw : null;
+}
 
 function minutesOf(name) {
   const lower = name.toLowerCase();
@@ -144,10 +161,13 @@ process.stdin.on('end', () => {
     const dir = path.join(here, '..', 'agent-status', 'antigravity');
     const target = path.join(dir, id.toLowerCase() + '.json');
     const now = Date.now();
+    const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
     const record = {
       v: ${STATUS_LINE_SCRIPT_VERSION},
       at: now,
       conversationId: id.toLowerCase(),
+      homeHash: canonicalHomeHash(homeDir),
+      profileId: resolvedProfileId(),
       agentState: str(input.agent_state),
       toolConfirmationPending: input.tool_confirmation_pending === true,
       cycleMode: str(input.cycle_mode),

@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +10,10 @@ import { collectCodexUsage } from '../../../src/agents/usage/codex-collector.js'
 import { collectClaudeUsage } from '../../../src/agents/usage/claude-collector.js';
 import { collectAntigravityUsage } from '../../../src/agents/usage/antigravity-collector.js';
 import { AgentsUsageCollector } from '../../../src/agents/usage/collector.js';
+import { installStatusLineScript } from '../../../src/agents/antigravity/statusline-script.js';
+import { installClaudeStatusLineScript } from '../../../src/agents/claude-code/statusline-script.js';
+
+const execFileAsync = promisify(execFile);
 
 describe('Agents Usage Backend', () => {
   describe('Profile Discovery & Provider Mapping', () => {
@@ -255,7 +261,9 @@ describe('Agents Usage Backend', () => {
           isSharedStorage: false,
         });
 
-        assert.equal(usage.collectionStatus, 'healthy');
+        assert.equal(usage.collectionStatus, 'partial');
+        assert.equal(usage.statusLineState, 'missing');
+        assert.equal(usage.statusReason, 'statusline_missing');
         assert.equal(usage.tokens.status, 'available');
         assert.equal(usage.tokens.inputTokens, 15000);
         assert.equal(usage.tokens.outputTokens, 3500);
@@ -348,11 +356,20 @@ describe('Agents Usage Backend', () => {
   });
 
   describe('Telemetry Parsing: Antigravity', () => {
-    it('marks cost as unsupported for Antigravity profiles', async () => {
+    it('marks cost as unsupported for Antigravity profiles and separates modelProvider from quota owner', async () => {
       const tempDir = await mkdtemp(join(tmpdir(), 'maw-agy-test-'));
       try {
-        const settingsFile = join(tempDir, 'settings.json');
-        await writeFile(settingsFile, JSON.stringify({ model: 'gemini-2.5-pro' }));
+        const settingsDir = join(tempDir, '.gemini', 'antigravity-cli');
+        const logsDir = join(settingsDir, 'brain', '99999999-9999-9999-9999-999999999999', '.system_generated', 'logs');
+        await mkdir(logsDir, { recursive: true });
+        await writeFile(
+          join(settingsDir, 'settings.json'),
+          JSON.stringify({ model: 'Claude Sonnet 4.6 (Thinking)' }),
+        );
+        await writeFile(
+          join(logsDir, 'transcript.jsonl'),
+          `${JSON.stringify({ input_tokens: 3200, output_tokens: 450, cache_read_tokens: 10000, created_at: '2026-11-28T12:00:00Z' })}\n`,
+        );
 
         const usage = await collectAntigravityUsage({
           profileId: 'agy-test',
@@ -369,9 +386,225 @@ describe('Agents Usage Backend', () => {
 
         assert.equal(usage.cost.status, 'unsupported', 'AGY cost must be marked as unsupported');
         assert.equal(usage.cost.amount, undefined);
-        assert.equal(usage.model, 'gemini-2.5-pro');
+        assert.equal(usage.provider, 'Google', 'AGY quota provider must stay Google regardless of selected model');
+        assert.equal(usage.modelProvider, 'Anthropic');
+        assert.equal(usage.model, 'Claude Sonnet 4.6 (Thinking)');
+        assert.equal(usage.collectionStatus, 'partial');
+        assert.equal(usage.statusLineState, 'missing');
+        assert.equal(usage.statusReason, 'missing_cli_binary');
+        assert.equal(usage.telemetryOrigin, 'brain-transcript');
+        assert.equal(usage.tokens.scope, 'latest-turn');
+        assert.equal(usage.tokens.totalTokens, 13650);
       } finally {
         await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('isolates AGY statusline roundtrip records strictly per profile without cross-account leakage', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-agy-multi-'));
+      try {
+        const appDir = join(root, 'app');
+        const integrationsDir = join(appDir, 'integrations');
+        const statusDir = join(appDir, 'agent-status', 'antigravity');
+        const script = await installStatusLineScript(integrationsDir);
+
+        const homeA = join(root, 'agy01-home');
+        const homeB = join(root, 'agy02-home');
+        const homeC = join(root, 'agy03-home');
+        for (const h of [homeA, homeB, homeC]) {
+          await mkdir(join(h, '.gemini', 'antigravity-cli', 'brain'), { recursive: true });
+        }
+
+        await writeFile(
+          join(homeA, '.gemini', 'antigravity-cli', 'settings.json'),
+          JSON.stringify({ model: 'Gemini 4 Hydrogen', statusLine: { type: 'command', command: `node "${script}"` } }),
+        );
+        await writeFile(
+          join(homeB, '.gemini', 'antigravity-cli', 'settings.json'),
+          JSON.stringify({ model: 'Claude Sonnet 4.6 (Thinking)', statusLine: { type: 'command', command: 'echo custom-line' } }),
+        );
+        await writeFile(
+          join(homeC, '.gemini', 'antigravity-cli', 'settings.json'),
+          JSON.stringify({ model: 'Gemini 4 Neon', statusLine: { type: 'command', command: `node "${script}"`, enabled: false } }),
+        );
+
+        const nowMs = Date.now();
+        const convA = '11111111-1111-1111-1111-111111111111';
+        const convB = '22222222-2222-2222-2222-222222222222';
+        await mkdir(join(homeB, '.gemini', 'antigravity-cli', 'brain', convB), { recursive: true });
+
+        // Execute actual AGY statusline producer for profile A with multiple custom windows (5h, weekly, daily, monthly)
+        const payloadA = {
+          conversation_id: convA,
+          email: 'secret-user@example.com',
+          model: { id: 'gemini-4-h', display_name: 'Gemini 4 Hydrogen (High)' },
+          context_window: {
+            total_input_tokens: 18500,
+            total_output_tokens: 2400,
+            size: 1048576,
+            used_percentage: 2.0,
+            current_usage: {
+              input_tokens: 1200,
+              output_tokens: 400,
+              cache_read_input_tokens: 5000,
+              cache_creation_input_tokens: 1000,
+            },
+          },
+          quota: {
+            'gemini-5h': { remaining_fraction: 0.85, reset_time: new Date(nowMs + 3600_000).toISOString() },
+            'gemini-weekly': { remaining_fraction: 0.7, reset_time: new Date(nowMs + 86400_000).toISOString() },
+            'claude-daily': { remaining_fraction: 1.0, reset_time: new Date(nowMs + 43200_000).toISOString() },
+            'tier-monthly': { remaining_fraction: 0.5, reset_time: new Date(nowMs + 10 * 86400_000).toISOString() },
+          },
+        };
+        const child = execFileAsync(process.execPath, [script], {
+          env: { ...process.env, HOME: homeA, WORKBENCH_PROFILE_ID: 'agy01' },
+        });
+        child.child.stdin?.end(JSON.stringify(payloadA));
+        await child;
+
+        // Also write a legacy v2 untagged record owned by homeB via brain directory + custom statusLine state
+        await writeFile(
+          join(statusDir, `${convB}.json`),
+          JSON.stringify({
+            v: 2,
+            at: nowMs,
+            conversationId: convB,
+            model: { id: 'claude-sonnet', displayName: 'Claude Sonnet 4.6' },
+            contextWindow: { totalInputTokens: 900, totalOutputTokens: 100, currentUsage: null },
+            planLimits: [
+              { id: 'gemini-5h', minutes: 300, usedPercent: 100, resetsAt: nowMs - 60_000, observedAt: nowMs - 120_000 },
+            ],
+          }),
+        );
+
+        const configs: MonitoredProfileConfig[] = [
+          { profileId: 'agy01', label: 'AGY 01', agentType: 'antigravity', defaultProvider: 'Google', profileDir: homeA },
+          { profileId: 'agy02', label: 'AGY 02', agentType: 'antigravity', defaultProvider: 'Google', profileDir: homeB },
+          { profileId: 'agy03', label: 'AGY 03', agentType: 'antigravity', defaultProvider: 'Google', profileDir: homeC },
+        ];
+        const collector = new AgentsUsageCollector({
+          configs,
+          cacheTtlMs: 0,
+          antigravityStatusDir: statusDir,
+          nowMs,
+        });
+        const snap = await collector.getSnapshot(true);
+        const serialized = JSON.stringify(snap);
+        assert.ok(!serialized.includes('secret-user@example.com'));
+
+        const pA = snap.profiles.find((p) => p.profileId === 'agy01')!;
+        const pB = snap.profiles.find((p) => p.profileId === 'agy02')!;
+        const pC = snap.profiles.find((p) => p.profileId === 'agy03')!;
+
+        assert.equal(pA.collectionStatus, 'healthy');
+        assert.equal(pA.statusLineState, 'active');
+        assert.equal(pA.fiveHourUtilization.usedPercent, 15);
+        assert.equal(pA.weeklyUtilization.usedPercent, 30);
+        assert.equal(pA.quotaWindows?.length, 4);
+        assert.equal(pA.tokens.scope, 'latest-turn');
+        assert.equal(pA.tokens.inputTokens, 18500);
+        assert.equal(pA.tokens.outputTokens, 2400);
+        assert.equal(pA.tokens.cachedInputTokens, 6000);
+
+        // Profile B must NOT inherit Profile A's 4 windows, must detect expired window + Anthropic model vendor under Google owner
+        assert.equal(pB.provider, 'Google');
+        assert.equal(pB.modelProvider, 'Anthropic');
+        assert.equal(pB.statusLineState, 'other-command');
+        assert.equal(pB.quotaWindows?.length, 1);
+        assert.equal(pB.fiveHourUtilization.usedPercent, 100);
+        assert.equal(pB.fiveHourUtilization.isExpired, true);
+        assert.equal(pB.statusReason, 'quota_expired');
+
+        // Profile C has disabled statusLine and zero cross-account leakage from A or B
+        assert.equal(pC.statusLineState, 'disabled');
+        assert.equal(pC.statusReason, 'statusline_disabled');
+        assert.equal(pC.fiveHourUtilization.status, 'unavailable');
+        assert.equal(pC.tokens.status, 'unavailable');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('isolates multiple Claude profiles, detects post-cache JSONL deltas, and ignores backup directories', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'maw-claude-multi-'));
+      try {
+        const fakeHome = join(root, 'home');
+        const claudeMain = join(fakeHome, '.claude');
+        const claudeWork = join(fakeHome, '.claude-work');
+        const claudeBackup = join(fakeHome, '.claude-clean-reset-20260405');
+        await mkdir(join(claudeMain, 'projects', 'proj-1'), { recursive: true });
+        await mkdir(join(claudeWork, 'projects', 'proj-w'), { recursive: true });
+        await mkdir(claudeBackup, { recursive: true });
+        await writeFile(join(claudeBackup, 'settings.json'), '{}');
+
+        const appDir = join(root, 'app');
+        const script = await installClaudeStatusLineScript(join(appDir, 'integrations'));
+        const statusDir = join(appDir, 'agent-status', 'claude-code');
+        await writeFile(
+          join(claudeMain, 'settings.json'),
+          JSON.stringify({ statusLine: { type: 'command', command: `node "${script}"` } }),
+        );
+        await writeFile(
+          join(claudeWork, 'settings.json'),
+          JSON.stringify({ statusLine: { type: 'command', command: 'echo my-custom-claude-statusline' } }),
+        );
+
+        const discovered = defaultMonitoredProfiles({ home: fakeHome, env: {}, which: () => null });
+        assert.deepEqual(
+          discovered.map((c) => c.profileId),
+          ['claude-code', 'claude-work'],
+          'Must discover .claude-work while ignoring backup dirs like .claude-clean-reset-*',
+        );
+
+        const nowMs = Date.now();
+        const sidMain = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        const child = execFileAsync(process.execPath, [script], {
+          env: { ...process.env, HOME: fakeHome, CLAUDE_CONFIG_DIR: claudeMain, WORKBENCH_PROFILE_ID: 'claude-code' },
+        });
+        child.child.stdin?.end(JSON.stringify({
+          session_id: sidMain,
+          rate_limits: {
+            five_hour: { used_percentage: 0, resets_at: Math.floor((nowMs + 3600_000) / 1000) },
+            seven_day: { used_percentage: 27, resets_at: Math.floor((nowMs + 5 * 86400_000) / 1000) },
+          },
+        }));
+        await child;
+
+        // Stale stats-cache (from 10 days ago) + newer project JSONL in claudeMain
+        await writeFile(
+          join(claudeMain, 'stats-cache.json'),
+          JSON.stringify({
+            lastComputedDate: '2020-01-01',
+            modelUsage: { 'claude-opus-5-5': { inputTokens: 1000, outputTokens: 200, costUSD: 0 } },
+          }),
+        );
+        await writeFile(
+          join(claudeMain, 'projects', 'proj-1', `${sidMain}.jsonl`),
+          `${JSON.stringify({
+            uuid: 'u1',
+            message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 300, output_tokens: 50, cache_read_input_tokens: 150 } },
+          })}\n`,
+        );
+
+        const profiles = discoverProfiles(discovered, { home: fakeHome, env: {}, which: () => null });
+        const mainRes = collectClaudeUsage(profiles.find((p) => p.profileId === 'claude-code')!, { statusDir, nowMs });
+        const workRes = collectClaudeUsage(profiles.find((p) => p.profileId === 'claude-work')!, { statusDir, nowMs });
+
+        assert.equal(mainRes.collectionStatus, 'healthy');
+        assert.equal(mainRes.statusLineState, 'active');
+        assert.equal(mainRes.fiveHourUtilization.status, 'zero');
+        assert.equal(mainRes.fiveHourUtilization.usedPercent, 0);
+        assert.equal(mainRes.weeklyUtilization.usedPercent, 27);
+        assert.equal(mainRes.tokens.totalTokens, 1700, 'Must combine stale stats-cache with newer session JSONL delta');
+        assert.equal(mainRes.tokens.sessionsSampled, 1);
+
+        assert.equal(workRes.statusLineState, 'other-command');
+        assert.equal(workRes.statusReason, 'statusline_other_command');
+        assert.equal(workRes.fiveHourUtilization.status, 'unavailable');
+        assert.equal(workRes.tokens.status, 'unavailable');
+      } finally {
+        await rm(root, { recursive: true, force: true });
       }
     });
   });

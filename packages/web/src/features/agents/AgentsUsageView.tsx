@@ -24,8 +24,11 @@ import {
   formatPath,
   formatReset,
   formatResetCountdown,
+  formatStatusReason,
+  formatTokenScope,
   formatTokens,
   getProfileFamily,
+  selectProfileQuotaWindows,
 } from './usage-format.js';
 
 export {
@@ -399,6 +402,9 @@ function ProfileUsageCard({
 
   const showLabel =
     profile.label && profile.label.toLowerCase() !== profile.profileId.toLowerCase();
+  const statusReasonText = formatStatusReason(profile);
+  const quotaItems = selectProfileQuotaWindows(profile);
+  const tokenScopeLabel = formatTokenScope(profile.tokens);
 
   return (
     <article className={`profile-usage-card availability-${profile.availability}`}>
@@ -416,6 +422,11 @@ function ProfileUsageCard({
           <span className={`profile-provider provider-${profile.provider.toLowerCase()}`}>
             {profile.provider}
           </span>
+          {profile.modelProvider && (
+            <span className="model-provider-badge" title={profile.model ?? undefined}>
+              {t('usage.modelVendorTag', { vendor: profile.modelProvider })}
+            </span>
+          )}
           {profile.planType && (
             <>
               <span className="profile-sep" aria-hidden="true">·</span>
@@ -426,6 +437,9 @@ function ProfileUsageCard({
             <span className="storage-badge" title={t('usage.sharedStorageHint')}>
               {t('usage.sharedStorage')}
             </span>
+          )}
+          {profile.isStale && (
+            <span className="stale-badge">{t('usage.staleBadge')}</span>
           )}
         </div>
 
@@ -441,28 +455,31 @@ function ProfileUsageCard({
         </div>
       </div>
 
-      {/* Availability or telemetry error message */}
+      {/* Availability or telemetry error / diagnostic status message */}
       {profile.collectionError && (
         <div className="profile-card-error" role="status">
           <span className="error-icon" aria-hidden="true">!</span>
           <span>{profile.collectionError}</span>
         </div>
       )}
+      {!profile.collectionError && statusReasonText && (
+        <div className="profile-status-note" role="status">
+          <span>{statusReasonText}</span>
+        </div>
+      )}
 
-      {/* Primary quota windows directly beneath the header */}
+      {/* Primary and custom quota windows directly beneath the header */}
       <div className="profile-card-quotas">
-        <QuotaBar
-          label={t('usage.fiveHourUsage')}
-          window={profile.fiveHourUtilization}
-          nowMs={nowMs}
-          anchorMs={anchorMs}
-        />
-        <QuotaBar
-          label={t('usage.weeklyUsage')}
-          window={profile.weeklyUtilization}
-          nowMs={nowMs}
-          anchorMs={anchorMs}
-        />
+        {quotaItems.map((item) => (
+          <QuotaBar
+            key={item.key}
+            label={item.label}
+            customTag={item.customTag}
+            window={item.window}
+            nowMs={nowMs}
+            anchorMs={anchorMs}
+          />
+        ))}
       </div>
 
       {/* Secondary token, cost, model, and path details in a compact collapsible section */}
@@ -481,6 +498,9 @@ function ProfileUsageCard({
               ▶
             </span>
             <span>{t('usage.detailsToggle')}</span>
+            {hasTokenData && tokenScopeLabel && (
+              <span className="token-scope-badge">{tokenScopeLabel}</span>
+            )}
           </span>
           <span className="profile-details-preview">
             {hasTokenData
@@ -519,12 +539,13 @@ function ProfileUsageCard({
 
 interface QuotaBarProps {
   label: string;
+  customTag?: string;
   window: WindowUtilization | undefined;
   nowMs: number;
   anchorMs: number;
 }
 
-function QuotaBar({ label, window, nowMs, anchorMs }: QuotaBarProps): JSX.Element {
+function QuotaBar({ label, customTag, window, nowMs, anchorMs }: QuotaBarProps): JSX.Element {
   const display = computeQuotaDisplay(window);
 
   if (!display.hasBar) {
@@ -538,7 +559,10 @@ function QuotaBar({ label, window, nowMs, anchorMs }: QuotaBarProps): JSX.Elemen
     return (
       <div className="quota-bar-item quota-bar-unavailable">
         <div className="quota-bar-label-row">
-          <span className="quota-label">{label}</span>
+          <span className="quota-label">
+            {label}
+            {customTag && <span className="quota-window-tag">{customTag}</span>}
+          </span>
           <span className={`quota-status-text status-${display.reason}`}>{unavailableText}</span>
         </div>
         <div className={`quota-bar-track track-${display.reason}`} aria-hidden="true" />
@@ -547,10 +571,12 @@ function QuotaBar({ label, window, nowMs, anchorMs }: QuotaBarProps): JSX.Elemen
   }
 
   const fillClass = computeQuotaFillClass(display.usedPercent);
-  const resetText = formatResetCountdown(window, {
-    nowMs,
-    anchorMs,
-  });
+  const resetText = window?.isExpired
+    ? t('usage.resetElapsed')
+    : formatResetCountdown(window, {
+        nowMs,
+        anchorMs,
+      });
 
   const severityLabel =
     display.severity === 'critical'
@@ -565,12 +591,19 @@ function QuotaBar({ label, window, nowMs, anchorMs }: QuotaBarProps): JSX.Elemen
   });
 
   return (
-    <div className={`quota-bar-item severity-${display.severity}`}>
+    <div className={`quota-bar-item severity-${display.severity}${window?.isExpired ? ' is-expired' : ''}`}>
       <div className="quota-bar-label-row">
         <span className="quota-label">
           {label}
+          {customTag && <span className="quota-window-tag">{customTag}</span>}
           {severityLabel && (
             <span className={`quota-severity-tag tag-${display.severity}`}>{severityLabel}</span>
+          )}
+          {window?.isExpired && (
+            <span className="quota-flag-tag tag-expired">{t('usage.windowExpired')}</span>
+          )}
+          {!window?.isExpired && window?.isStale && (
+            <span className="quota-flag-tag tag-stale">{t('usage.staleBadge')}</span>
           )}
         </span>
         <span className="quota-values">{valueText}</span>

@@ -241,3 +241,68 @@ test('Agents Usage WebSocket: handles collection failure with agents.usage.faile
     await cleanup();
   }
 });
+
+test('Agents Usage WebSocket: real collector multi-profile snapshot preserves quotaWindows, modelProvider, and attribution', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'maw-socket-real-usage-'));
+  const agyHome = path.join(root, 'agy06');
+  const statusDir = path.join(root, 'agent-status', 'antigravity');
+  await import('node:fs/promises').then(async (fsp) => {
+    await fsp.mkdir(path.join(agyHome, '.gemini', 'antigravity-cli', 'brain', '33333333-3333-3333-3333-333333333333'), { recursive: true });
+    await fsp.mkdir(statusDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(agyHome, '.gemini', 'antigravity-cli', 'settings.json'),
+      JSON.stringify({ model: 'Claude Sonnet 4.6 (Thinking)' }),
+    );
+    await fsp.writeFile(
+      path.join(statusDir, '33333333-3333-3333-3333-333333333333.json'),
+      JSON.stringify({
+        v: 2,
+        at: Date.now(),
+        conversationId: '33333333-3333-3333-3333-333333333333',
+        model: { id: 'claude-sonnet', displayName: 'Claude Sonnet 4.6 (Thinking)' },
+        contextWindow: { totalInputTokens: 4200, totalOutputTokens: 800, currentUsage: null },
+        planLimits: [
+          { id: 'claude-daily', minutes: 1440, usedPercent: 18, resetsAt: Date.now() + 7200_000, observedAt: Date.now() },
+        ],
+      }),
+    );
+  });
+
+  const realCollector = new AgentsUsageCollector({
+    configs: [
+      { profileId: 'agy06', label: 'AGY 06', agentType: 'antigravity', defaultProvider: 'Google', profileDir: agyHome },
+    ],
+    cacheTtlMs: 0,
+    antigravityStatusDir: statusDir,
+  });
+
+  const { port, cleanup } = await createTestHarness(realCollector);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${PORT_TOKEN}`);
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+
+  try {
+    const responsePromise = new Promise<any>((resolve) => {
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString());
+        if (parsed.type === 'agents.usage.snapshot') resolve(parsed);
+      });
+    });
+
+    ws.send(JSON.stringify({ type: 'agents.usage.get', requestId: 'req-real-1', forceRefresh: true }));
+    const res = await responsePromise;
+    assert.equal(res.usage.profiles.length, 1);
+    const p = res.usage.profiles[0];
+    assert.equal(p.provider, 'Google');
+    assert.equal(p.modelProvider, 'Anthropic');
+    assert.equal(p.quotaWindows.length, 1);
+    assert.equal(p.quotaWindows[0].windowId, 'claude-daily');
+    assert.equal(p.tokens.scope, 'latest-turn');
+  } finally {
+    ws.close();
+    await cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});

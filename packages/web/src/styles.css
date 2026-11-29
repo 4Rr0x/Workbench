@@ -7555,6 +7555,53 @@ kbd {
   border: 1px dashed var(--border-faint, var(--border));
 }
 
+.model-provider-badge,
+.stale-badge,
+.token-scope-badge,
+.quota-window-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-3, var(--text-dim));
+  border: 1px solid var(--border-faint, var(--border));
+  white-space: nowrap;
+}
+
+.stale-badge {
+  background: rgba(214, 161, 94, 0.12);
+  color: var(--warning, #d6a15e);
+  border-color: rgba(214, 161, 94, 0.3);
+}
+
+.profile-status-note {
+  font-size: 11px;
+  color: var(--ink-3, var(--text-dim));
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-faint, var(--border));
+  border-radius: 6px;
+  padding: 5px 8px;
+  line-height: 1.35;
+}
+
+.quota-flag-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 3px;
+  line-height: 1.5;
+}
+
+.quota-flag-tag.tag-expired,
+.quota-flag-tag.tag-stale {
+  background: rgba(214, 161, 94, 0.16);
+  color: #e0b273;
+}
+
+.quota-bar-item.is-expired .quota-bar-fill {
+  opacity: 0.55;
+}
+
 .profile-card-badges {
   display: flex;
   align-items: center;

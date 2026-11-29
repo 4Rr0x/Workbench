@@ -542,17 +542,24 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
       profileId: 'agy-b',
       label: 'AGY B',
       provider: 'Google',
+      modelProvider: 'Anthropic',
       planType: 'Pro',
-      model: 'Gemini 3.8 Flash',
+      model: 'Claude Sonnet 4.6 (Thinking)',
       profileDir: '/home/user/.local/share/agy-b-profile/home/.gemini/antigravity-cli',
       canonicalDir: '/home/user/.local/share/agy-b-profile/home/.gemini/antigravity-cli',
       isSharedStorage: false,
       availability: 'available',
       collectionStatus: 'healthy',
+      statusReason: 'quota_expired',
       observedAt: now,
-      fiveHourUtilization: { status: 'available', usedPercent: 18, windowMinutes: 300, resetsInSeconds: 2 * 3600 + 10 * 60 },
-      weeklyUtilization: { status: 'unavailable', windowMinutes: 10080 },
-      tokens: { status: 'available', totalTokens: 6008900, inputTokens: 4120400, outputTokens: 1888500 },
+      fiveHourUtilization: { status: 'available', windowId: 'five_hour', usedPercent: 18, windowMinutes: 300, resetsInSeconds: 2 * 3600 + 10 * 60 },
+      weeklyUtilization: { status: 'available', windowId: 'gemini-weekly', label: 'gemini-weekly', usedPercent: 6, windowMinutes: 10080, resetsAt: now - 60_000, isExpired: true },
+      quotaWindows: [
+        { status: 'available', windowId: 'five_hour', usedPercent: 18, windowMinutes: 300, resetsInSeconds: 2 * 3600 + 10 * 60 },
+        { status: 'available', windowId: 'gemini-weekly', label: 'gemini-weekly', usedPercent: 6, windowMinutes: 10080, resetsAt: now - 60_000, isExpired: true },
+        { status: 'available', windowId: 'claude-daily', label: 'claude-daily', usedPercent: 32, windowMinutes: 1440, resetsInSeconds: 4 * 3600 },
+      ],
+      tokens: { status: 'available', totalTokens: 6008900, inputTokens: 4120400, outputTokens: 1888500, scope: 'latest-turn' },
       cost: { status: 'available', amount: 6.12, currency: 'USD' },
     },
     {
@@ -575,7 +582,9 @@ test('AgentsUsageView visual, layout, progressbar geometry, and 8 acceptance scr
   await page.locator('.agents-usage-refresh-btn').click();
   await deliver(multiProviderProfiles);
 
-  // Screenshot 7: Multiple providers
+  // Screenshot 7: Multiple providers + custom quota windows, model vendor tag, and token scope
+  const multiText = await page.locator('.agents-usage-view').innerText();
+  assert.ok(multiText.includes('Model: Anthropic') && multiText.includes('claude-daily') && multiText.includes('Latest turn'));
   await page.screenshot({ path: path.join(artifactDir, '07-multiple-providers.png'), fullPage: true });
 
   // Screenshot 6: Expanded token details

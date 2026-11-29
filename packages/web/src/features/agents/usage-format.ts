@@ -6,7 +6,11 @@
  * or reset dates.
  */
 
-import type { AgentProfileUsage, WindowUtilization } from '@anvilary/workbench-shared';
+import type {
+  AgentProfileUsage,
+  TokenUsageMetrics,
+  WindowUtilization,
+} from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
 
 export const QUOTA_ELEVATED_THRESHOLD = 70;
@@ -82,11 +86,149 @@ export function filterProfiles(
         p.profileId.toLowerCase().includes(q) ||
         p.label.toLowerCase().includes(q) ||
         (p.model && p.model.toLowerCase().includes(q)) ||
+        (p.modelProvider && p.modelProvider.toLowerCase().includes(q)) ||
         (p.planType && p.planType.toLowerCase().includes(q)) ||
         p.provider.toLowerCase().includes(q),
     );
   }
   return list;
+}
+
+export interface ProfileQuotaBarItem {
+  readonly key: string;
+  readonly label: string;
+  readonly customTag?: string;
+  readonly window: WindowUtilization;
+}
+
+function callTranslate(
+  customT: TranslateFn | undefined,
+  key: Parameters<typeof t>[0],
+  vars?: Record<string, string | number>,
+): string {
+  return customT ? customT(key, vars) : t(key, vars);
+}
+
+/** Formats duration or fallback title for an arbitrary quota window beyond 5h/weekly. */
+export function formatCustomWindowTitle(
+  win: WindowUtilization,
+  customT?: TranslateFn,
+): string {
+  const label = win.label || win.windowId;
+  if (win.windowMinutes === 300) return callTranslate(customT, 'usage.fiveHourUsage');
+  if (win.windowMinutes === 1440) return label ? label : callTranslate(customT, 'usage.dailyUsage');
+  if (win.windowMinutes === 10080) return callTranslate(customT, 'usage.weeklyUsage');
+  if (win.windowMinutes === 43200) return label ? label : callTranslate(customT, 'usage.monthlyUsage');
+  return label || callTranslate(customT, 'usage.customQuotaWindow');
+}
+
+/**
+ * Resolves the quota bars to display for a profile card.
+ * Keeps the primary 5-hour and weekly slots aligned while surfacing any
+ * model-specific or additional windows (daily, monthly, custom) without duplication.
+ */
+export function selectProfileQuotaWindows(
+  profile: AgentProfileUsage,
+  customT?: TranslateFn,
+): ProfileQuotaBarItem[] {
+  const fiveHourTag =
+    profile.fiveHourUtilization.label &&
+    profile.fiveHourUtilization.label !== 'five_hour' &&
+    profile.fiveHourUtilization.label !== '5h'
+      ? profile.fiveHourUtilization.label
+      : undefined;
+  const weeklyTag =
+    profile.weeklyUtilization.label &&
+    profile.weeklyUtilization.label !== 'seven_day' &&
+    profile.weeklyUtilization.label !== 'weekly'
+      ? profile.weeklyUtilization.label
+      : undefined;
+
+  const items: ProfileQuotaBarItem[] = [
+    {
+      key: 'five-hour',
+      label: callTranslate(customT, 'usage.fiveHourUsage'),
+      customTag: fiveHourTag,
+      window: profile.fiveHourUtilization,
+    },
+    {
+      key: 'weekly',
+      label: callTranslate(customT, 'usage.weeklyUsage'),
+      customTag: weeklyTag,
+      window: profile.weeklyUtilization,
+    },
+  ];
+
+  const extra = profile.quotaWindows ?? [];
+  for (let i = 0; i < extra.length; i++) {
+    const win = extra[i]!;
+    const id = win.windowId ?? win.label;
+    if (
+      (id && id === profile.fiveHourUtilization.windowId) ||
+      (id && id === profile.weeklyUtilization.windowId)
+    ) {
+      continue;
+    }
+    items.push({
+      key: `extra-${id ?? i}`,
+      label: formatCustomWindowTitle(win, customT),
+      window: win,
+    });
+  }
+
+  return items;
+}
+
+/** Resolves localized i18n label for token scope so single-turn telemetry is never confused with lifetime totals. */
+export function formatTokenScope(
+  tokens: TokenUsageMetrics | undefined,
+  customT?: TranslateFn,
+): string | null {
+  if (!tokens?.scope) return null;
+  switch (tokens.scope) {
+    case 'latest-turn':
+      return callTranslate(customT, 'usage.scope.latestTurn');
+    case 'session-total':
+      return callTranslate(customT, 'usage.scope.sessionTotal');
+    case 'recent-sessions':
+      return callTranslate(customT, 'usage.scope.recentSessions', {
+        count: tokens.sessionsSampled ?? 1,
+      });
+    case 'account-cache':
+      return tokens.sessionsSampled && tokens.sessionsSampled > 0
+        ? callTranslate(customT, 'usage.scope.accountCachePlusRecent', { count: tokens.sessionsSampled })
+        : callTranslate(customT, 'usage.scope.accountCache');
+  }
+}
+
+/** Maps machine statusReason to localized user-friendly guidance. */
+export function formatStatusReason(
+  profile: Pick<AgentProfileUsage, 'statusReason'>,
+  customT?: TranslateFn,
+): string | null {
+  if (!profile.statusReason) return null;
+  switch (profile.statusReason) {
+    case 'statusline_missing':
+      return callTranslate(customT, 'usage.reason.statuslineMissing');
+    case 'statusline_other_command':
+      return callTranslate(customT, 'usage.reason.statuslineOtherCommand');
+    case 'statusline_disabled':
+      return callTranslate(customT, 'usage.reason.statuslineDisabled');
+    case 'statusline_unreadable':
+      return callTranslate(customT, 'usage.reason.statuslineUnreadable');
+    case 'statusline_awaiting_event':
+      return callTranslate(customT, 'usage.reason.statuslineAwaitingEvent');
+    case 'quota_expired':
+      return callTranslate(customT, 'usage.reason.quotaExpired');
+    case 'telemetry_stale':
+      return callTranslate(customT, 'usage.reason.telemetryStale');
+    case 'missing_profile_dir':
+      return callTranslate(customT, 'usage.reason.missingProfileDir');
+    case 'missing_cli_binary':
+      return callTranslate(customT, 'usage.reason.missingCliBinary');
+    case 'shared_storage':
+      return callTranslate(customT, 'usage.reason.sharedStorage');
+  }
 }
 
 export function computeQuotaSeverity(usedPercent: number): QuotaSeverity {

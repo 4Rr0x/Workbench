@@ -76,17 +76,22 @@ function makeSnapshot(pct5h, pctWeekly) {
         profileId: 'agy-b',
         label: 'AGY B',
         provider: 'Google',
+        modelProvider: 'Anthropic',
         planType: 'Pro',
-        model: 'Gemini 3.8 Flash',
+        model: 'Claude Sonnet 4.6 (Thinking)',
         profileDir: '/home/user/.gemini/agy-b',
         canonicalDir: '/home/user/.gemini/agy-b',
         isSharedStorage: false,
         availability: 'available',
         collectionStatus: 'healthy',
         observedAt: now,
-        fiveHourUtilization: { status: 'available', usedPercent: 24, windowMinutes: 300, resetsInSeconds: 1800 },
+        fiveHourUtilization: { status: 'available', windowId: 'five_hour', usedPercent: 24, windowMinutes: 300, resetsInSeconds: 1800 },
         weeklyUtilization: { status: 'unavailable', windowMinutes: 10080 },
-        tokens: { status: 'available', totalTokens: 1450000, inputTokens: 1050000, outputTokens: 400000 },
+        quotaWindows: [
+          { status: 'available', windowId: 'five_hour', usedPercent: 24, windowMinutes: 300, resetsInSeconds: 1800 },
+          { status: 'available', windowId: 'claude-daily', label: 'claude-daily', usedPercent: 45, windowMinutes: 1440, resetsInSeconds: 3600 },
+        ],
+        tokens: { status: 'available', totalTokens: 1450000, inputTokens: 1050000, outputTokens: 400000, scope: 'latest-turn' },
         cost: { status: 'unsupported' },
       },
     ],
@@ -213,7 +218,7 @@ test('Electron real-runtime acceptance: Agents Usage renders visible quota bars,
         fillWidth: track.querySelector('.quota-bar-fill')?.getBoundingClientRect().width ?? 0,
       })),
     );
-    assert.equal(barGeometry.length, 3, 'Expected 3 available quota progress bars (codex-a 5h+weekly, agy-b 5h)');
+    assert.equal(barGeometry.length, 4, 'Expected 4 available quota progress bars (codex-a 5h+weekly, agy-b 5h+claude-daily)');
     for (const bar of barGeometry) {
       assert.ok(bar.trackWidth > 80, `Track ${bar.label} must have visible width`);
       assert.ok(bar.fillWidth > 10, `Fill ${bar.label} (${bar.value}%) must have visible nonzero width`);

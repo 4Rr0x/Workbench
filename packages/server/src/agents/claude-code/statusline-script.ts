@@ -28,7 +28,10 @@ import path from 'node:path';
 export const CLAUDE_STATUS_LINE_SCRIPT_NAME = 'claude-code-statusline.mjs';
 
 /** Sube si cambia lo que el script escribe. */
-export const CLAUDE_STATUS_LINE_SCRIPT_VERSION = 1;
+export const CLAUDE_STATUS_LINE_SCRIPT_VERSION = 2;
+
+/** Readable versions accepted by Workbench server collectors and plan-limit readers. */
+export const CLAUDE_STATUS_LINE_READABLE_VERSIONS: readonly number[] = [1, 2];
 
 /**
  * El script, tal cual se escribe. LF, sin dependencias, ESM.
@@ -50,11 +53,14 @@ export const CLAUDE_STATUS_LINE_SCRIPT = `// Agent Workbench: status line de Cla
 // limites del plan (las 5 horas y la semana) y el id de la sesion, e imprime una
 // linea corta con los dos. No guarda la carpeta, el transcript, el costo ni el
 // modelo, y nunca falla hacia la CLI.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PROFILE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const KEY = /^[a-z0-9_]{1,64}$/;
 const MAX_INPUT = 1000000;
 const MAX_KEYS = 64;
@@ -64,6 +70,20 @@ const WINDOWS = [
 ];
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const rec = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null);
+
+function canonicalHomeHash(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '') return null;
+  let target = path.resolve(dir);
+  try {
+    target = realpathSync(target);
+  } catch {}
+  return createHash('sha256').update(target).digest('hex').slice(0, 16);
+}
+
+function resolvedProfileId() {
+  const raw = process.env.WORKBENCH_PROFILE_ID;
+  return typeof raw === 'string' && PROFILE_ID.test(raw) ? raw : null;
+}
 
 // Si la entrada no se cierra nunca, no quedarse colgado.
 setTimeout(() => process.exit(0), 5000).unref();
@@ -129,10 +149,14 @@ process.stdin.on('end', () => {
       shown.push(resetsAt === null ? text : text + ' (' + left(resetsAt - now) + ')');
     }
     line = shown.join(' \\u00b7 ');
+    const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
+    const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude');
     const record = {
       v: ${CLAUDE_STATUS_LINE_SCRIPT_VERSION},
       at: now,
       sessionId: id.toLowerCase(),
+      homeHash: canonicalHomeHash(claudeDir),
+      profileId: resolvedProfileId(),
       planLimits,
       keys: Object.keys(input).filter((key) => KEY.test(key)).slice(0, MAX_KEYS),
     };

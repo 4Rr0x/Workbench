@@ -221,29 +221,42 @@ export function collectCodexUsage(profile: DiscoveredProfile): AgentProfileUsage
   }
 
   // Extract rate limits
+  const nowMs = Date.now();
   const rateLimits = payload.rate_limits;
   const primary = rateLimits?.primary;
   const secondary = rateLimits?.secondary;
 
+  const primaryResetsAt = primary?.resets_at ? primary.resets_at * 1000 : undefined;
+  const primaryExpired = primaryResetsAt !== undefined && primaryResetsAt <= nowMs;
   const fiveHourUtilization: WindowUtilization =
     primary && typeof primary.used_percent === 'number'
       ? {
           status: primary.used_percent === 0 ? 'zero' : 'available',
+          windowId: 'five_hour',
           usedPercent: primary.used_percent,
           windowMinutes: primary.window_minutes ?? 300,
-          resetsAt: primary.resets_at ? primary.resets_at * 1000 : undefined,
-          resetsInSeconds: (primary as any).resets_in_seconds ?? (primary.resets_at ? Math.max(0, primary.resets_at - Math.floor(Date.now() / 1000)) : undefined),
+          resetsAt: primaryResetsAt,
+          resetsInSeconds: (primary as any).resets_in_seconds ?? (primary.resets_at ? Math.max(0, primary.resets_at - Math.floor(nowMs / 1000)) : undefined),
+          observedAt: observedAt ?? undefined,
+          isExpired: primaryExpired || undefined,
+          isStale: primaryExpired || undefined,
         }
       : { status: 'unavailable', windowMinutes: 300 };
 
+  const secondaryResetsAt = secondary?.resets_at ? secondary.resets_at * 1000 : undefined;
+  const secondaryExpired = secondaryResetsAt !== undefined && secondaryResetsAt <= nowMs;
   const weeklyUtilization: WindowUtilization =
     secondary && typeof secondary.used_percent === 'number'
       ? {
           status: secondary.used_percent === 0 ? 'zero' : 'available',
+          windowId: 'seven_day',
           usedPercent: secondary.used_percent,
           windowMinutes: secondary.window_minutes ?? 10080,
-          resetsAt: secondary.resets_at ? secondary.resets_at * 1000 : undefined,
-          resetsInSeconds: (secondary as any).resets_in_seconds ?? (secondary.resets_at ? Math.max(0, secondary.resets_at - Math.floor(Date.now() / 1000)) : undefined),
+          resetsAt: secondaryResetsAt,
+          resetsInSeconds: (secondary as any).resets_in_seconds ?? (secondary.resets_at ? Math.max(0, secondary.resets_at - Math.floor(nowMs / 1000)) : undefined),
+          observedAt: observedAt ?? undefined,
+          isExpired: secondaryExpired || undefined,
+          isStale: secondaryExpired || undefined,
         }
       : { status: 'unavailable', windowMinutes: 10080 };
 
@@ -268,6 +281,8 @@ export function collectCodexUsage(profile: DiscoveredProfile): AgentProfileUsage
         cachedInputTokens: Number(totalUsage['cached_input_tokens']) || 0,
         totalTokens: Number(totalUsage['total_tokens']) || 0,
         reasoningOutputTokens: typeof totalUsage['reasoning_output_tokens'] === 'number' ? totalUsage['reasoning_output_tokens'] : undefined,
+        scope: 'session-total',
+        observedAt: observedAt ?? undefined,
       }
     : { status: 'unavailable' };
 
@@ -280,6 +295,11 @@ export function collectCodexUsage(profile: DiscoveredProfile): AgentProfileUsage
   };
 
   const planType = rateLimits?.plan_type ?? (rawPayload['plan_type'] as string | undefined);
+  const allExpired =
+    (fiveHourUtilization.status === 'available' || fiveHourUtilization.status === 'zero') &&
+    (weeklyUtilization.status === 'available' || weeklyUtilization.status === 'zero') &&
+    primaryExpired &&
+    secondaryExpired;
   const collectionStatus: CollectionStatus = 'healthy';
 
   return {
@@ -295,6 +315,10 @@ export function collectCodexUsage(profile: DiscoveredProfile): AgentProfileUsage
     availabilityMessage: profile.availabilityMessage,
     collectionStatus,
     observedAt: observedAt ?? undefined,
+    isStale: (primaryExpired && secondaryExpired) || undefined,
+    telemetryOrigin: 'rollout-log',
+    statusLineState: 'unsupported',
+    statusReason: allExpired ? 'quota_expired' : undefined,
     fiveHourUtilization,
     weeklyUtilization,
     tokens,

@@ -1,215 +1,473 @@
+/**
+ * Claude Code telemetry collector for Agents Usage.
+ *
+ * Collects profile-specific telemetry for each Claude Code profile directory:
+ *   1. Profile settings: <profileDir>/settings.json statusLine state (active, missing, other-command, disabled, unreadable).
+ *   2. Profile-attributed Workbench statusline records (<agent-status/claude-code/*.json>) via homeHash / profileId / session JSONL ownership.
+ *   3. Lifetime account summary from <profileDir>/stats-cache.json plus bounded recent post-cache JSONL session deltas under <profileDir>/projects/.
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  AgentProfileUsage,
-  CollectionStatus,
-  CostMetrics,
-  TokenUsageMetrics,
-  WindowUtilization,
+import {
+  asRecord,
+  mergePlanLimitWindows,
+  type AgentProfileUsage,
+  type CollectionStatus,
+  type CostMetrics,
+  type PlanLimitWindow,
+  type StatusLineState,
+  type TelemetryOrigin,
+  type TokenUsageMetrics,
+  type UsageStatusReason,
+  type WindowUtilization,
 } from '@anvilary/workbench-shared';
-import type { DiscoveredProfile } from './discovery.js';
 import { agentStatusDir } from '../../shared/app-paths.js';
+import { planWindowsOfRecord } from '../plan-limits.js';
+import { claudeStatusLineStateOf } from '../claude-code/statusline-settings.js';
+import { CLAUDE_STATUS_LINE_READABLE_VERSIONS } from '../claude-code/statusline-script.js';
+import {
+  matchStatusRecordAttribution,
+  partitionQuotaWindows,
+  profileHomeHashes,
+} from './attribution.js';
+import type { DiscoveredProfile } from './discovery.js';
 
-interface ClaudeModelUsage {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadInputTokens?: number;
-  cacheCreationInputTokens?: number;
-  costUSD?: number;
+const MAX_STATUS_FILES = 200;
+const STATUS_MAX_BYTES = 64 * 1024;
+const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+const MAX_PROJECT_DIRS = 128;
+const MAX_RECENT_JSONL_SESSIONS = 4;
+const JSONL_TAIL_MAX_BYTES = 64 * 1024;
+const CACHE_STALE_GAP_MS = 12 * 60 * 60 * 1000;
+
+export interface ClaudeCollectionOptions {
+  readonly statusDir?: string;
+  readonly nowMs?: number;
 }
 
-interface ClaudeStatsCache {
-  version?: number;
-  lastComputedDate?: string;
-  totalSessions?: number;
-  totalMessages?: number;
-  modelUsage?: Record<string, ClaudeModelUsage>;
+const num = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+interface StatsModelEntry {
+  inputTokens?: unknown;
+  outputTokens?: unknown;
+  cacheReadInputTokens?: unknown;
+  cacheCreationInputTokens?: unknown;
+  costUSD?: unknown;
 }
 
-interface StatusLineRecord {
-  planLimits?: Array<{
-    id?: string;
-    minutes?: number | null;
-    usedPercent?: number | null;
-    resetsAt?: number | null;
-    observedAt?: number | null;
-  }>;
+/** Reads `<profileDir>/settings.json` statusLine state cleanly without throwing. */
+export function readClaudeProfileStatusLineState(profileDir: string): StatusLineState {
+  const filePath = path.join(profileDir, 'settings.json');
+  try {
+    if (!fs.existsSync(filePath)) return 'missing';
+    const info = fs.statSync(filePath);
+    if (!info.isFile() || info.size > 1024 * 1024) return 'unreadable';
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = asRecord(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw));
+    if (parsed === null) return 'unreadable';
+    return claudeStatusLineStateOf(parsed['statusLine']);
+  } catch {
+    return 'unreadable';
+  }
 }
 
+/** Parses `<profileDir>/stats-cache.json` cleanly, preserving explicit-zero vs missing cost semantics. */
 export function parseClaudeStatsCache(filePath: string): {
   tokens: TokenUsageMetrics;
   cost: CostMetrics;
-  model: string | null;
-  observedAt?: number;
+  lastModel: string | null;
+  observedAt: number | null;
+  cacheCutoffMs: number | null;
+  error?: string;
 } {
+  if (!fs.existsSync(filePath)) {
+    return {
+      tokens: { status: 'unavailable' },
+      cost: { status: 'unavailable' },
+      lastModel: null,
+      observedAt: null,
+      cacheCutoffMs: null,
+    };
+  }
+
   try {
-    if (!fs.existsSync(filePath)) {
+    const stat = fs.statSync(filePath);
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const json = JSON.parse(raw) as {
+      lastComputedDate?: string;
+      modelUsage?: Record<string, StatsModelEntry>;
+    };
+
+    const modelUsage = json.modelUsage;
+    if (!modelUsage || typeof modelUsage !== 'object') {
       return {
         tokens: { status: 'unavailable' },
         cost: { status: 'unavailable' },
-        model: null,
+        lastModel: null,
+        observedAt: stat.mtimeMs,
+        cacheCutoffMs: stat.mtimeMs,
+        error: 'stats-cache.json contains no modelUsage dictionary',
       };
     }
 
-    const text = fs.readFileSync(filePath, 'utf8');
-    const data: ClaudeStatsCache = JSON.parse(text);
-
     let totalInput = 0;
     let totalOutput = 0;
-    let totalCached = 0;
-    let totalCreation = 0;
+    let totalCacheRead = 0;
+    let totalCacheCreation = 0;
     let totalCostUSD = 0;
-    let topModel: string | null = null;
-    let maxModelTokens = 0;
-    let hasTokenData = false;
-    let hasCostData = false;
+    let hasExplicitCost = false;
+    let bestModel: string | null = null;
+    let maxModelTokens = -1;
 
-    if (data.modelUsage && typeof data.modelUsage === 'object') {
-      for (const [modelName, usage] of Object.entries(data.modelUsage)) {
-        if (!usage || typeof usage !== 'object') continue;
-        const inp = usage.inputTokens;
-        const out = usage.outputTokens;
-        const cached = usage.cacheReadInputTokens;
-        const creation = usage.cacheCreationInputTokens;
-        const cost = usage.costUSD;
+    for (const [modelName, usage] of Object.entries(modelUsage)) {
+      if (!usage || typeof usage !== 'object') continue;
+      const inTok = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
+      const outTok = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
+      const cRead = typeof usage.cacheReadInputTokens === 'number' ? usage.cacheReadInputTokens : 0;
+      const cCreate = typeof usage.cacheCreationInputTokens === 'number' ? usage.cacheCreationInputTokens : 0;
 
-        if (inp !== undefined || out !== undefined || cached !== undefined || creation !== undefined) {
-          hasTokenData = true;
-          totalInput += inp ?? 0;
-          totalOutput += out ?? 0;
-          totalCached += cached ?? 0;
-          totalCreation += creation ?? 0;
-        }
+      totalInput += inTok;
+      totalOutput += outTok;
+      totalCacheRead += cRead;
+      totalCacheCreation += cCreate;
 
-        if (typeof cost === 'number') {
-          hasCostData = true;
-          totalCostUSD += cost;
-        }
+      if (typeof usage.costUSD === 'number' && Number.isFinite(usage.costUSD)) {
+        totalCostUSD += usage.costUSD;
+        hasExplicitCost = true;
+      }
 
-        const modelTotal = (inp ?? 0) + (out ?? 0) + (cached ?? 0) + (creation ?? 0);
-        if (modelTotal > maxModelTokens) {
-          maxModelTokens = modelTotal;
-          topModel = modelName;
-        }
+      const modelSum = inTok + outTok + cRead + cCreate;
+      if (modelSum > maxModelTokens) {
+        maxModelTokens = modelSum;
+        bestModel = modelName;
       }
     }
 
-    const grandTotal = totalInput + totalOutput + totalCached + totalCreation;
-    const tokens: TokenUsageMetrics = hasTokenData
-      ? {
-          status: grandTotal === 0 ? 'zero' : 'available',
-          inputTokens: totalInput,
-          outputTokens: totalOutput,
-          cachedInputTokens: totalCached,
-          totalTokens: grandTotal,
-        }
-      : { status: 'unavailable' };
+    const totalCached = totalCacheRead + totalCacheCreation;
+    const totalTokens = totalInput + totalOutput + totalCached;
 
-    const cost: CostMetrics = hasCostData
+    let observedAt: number | null = stat.mtimeMs;
+    let cacheCutoffMs: number = stat.mtimeMs;
+    if (json.lastComputedDate) {
+      const parsedDate = Date.parse(json.lastComputedDate);
+      if (Number.isFinite(parsedDate)) {
+        observedAt = parsedDate;
+      }
+      const endOfDay = Date.parse(`${json.lastComputedDate}T23:59:59.999Z`);
+      if (Number.isFinite(endOfDay)) {
+        cacheCutoffMs = endOfDay;
+      }
+    }
+
+    const cost: CostMetrics = hasExplicitCost
       ? {
           status: totalCostUSD === 0 ? 'zero' : 'available',
           currency: 'USD',
           amount: totalCostUSD,
         }
-      : { status: 'unavailable' };
+      : {
+          status: 'unavailable',
+          currency: 'USD',
+        };
 
-    let observedAt: number | undefined;
-    if (data.lastComputedDate) {
-      const ms = Date.parse(data.lastComputedDate);
-      if (!Number.isNaN(ms)) observedAt = ms;
-    }
-
-    return { tokens, cost, model: topModel, observedAt };
+    return {
+      tokens: {
+        status: totalTokens === 0 ? 'zero' : 'available',
+        inputTokens: totalInput,
+        outputTokens: totalOutput,
+        cachedInputTokens: totalCached,
+        totalTokens,
+        scope: 'account-cache',
+        observedAt: observedAt ?? undefined,
+      },
+      cost,
+      lastModel: bestModel,
+      observedAt,
+      cacheCutoffMs,
+    };
   } catch (error) {
     return {
       tokens: { status: 'error' },
       cost: { status: 'error' },
-      model: null,
+      lastModel: null,
+      observedAt: null,
+      cacheCutoffMs: null,
+      error: error instanceof Error ? error.message : String(error),
     };
   }
 }
 
-/**
- * Checks agent-status/claude-code directory for active plan limits from the statusline script.
- */
-export function readClaudeStatusLineLimits(): {
-  fiveHour: WindowUtilization;
-  weekly: WindowUtilization;
+interface SessionJsonlMeta {
+  sessionId: string;
+  filePath: string;
+  mtimeMs: number;
+}
+
+/** Enumerates `.jsonl` session files under `<profileDir>/projects` sorted newest-first without deep unbounded recursion. */
+function listClaudeProjectSessions(profileDir: string): {
+  sessions: SessionJsonlMeta[];
+  sessionIds: Set<string>;
 } {
-  const dir = agentStatusDir('claude-code');
-  if (!fs.existsSync(dir)) {
-    return {
-      fiveHour: { status: 'unavailable', windowMinutes: 300 },
-      weekly: { status: 'unavailable', windowMinutes: 10080 },
-    };
-  }
+  const projectsDir = path.join(profileDir, 'projects');
+  const sessions: SessionJsonlMeta[] = [];
+  const sessionIds = new Set<string>();
+  if (!fs.existsSync(projectsDir)) return { sessions, sessionIds };
 
   try {
-    const files = fs.readdirSync(dir)
-      .filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'))
-      .map((f) => {
-        const p = path.join(dir, f);
-        return { path: p, mtime: fs.statSync(p).mtimeMs };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
+    const projectFolders = fs.readdirSync(projectsDir).slice(0, MAX_PROJECT_DIRS);
+    for (const folder of projectFolders) {
+      const folderPath = path.join(projectsDir, folder);
+      try {
+        if (!fs.statSync(folderPath).isDirectory()) continue;
+        for (const file of fs.readdirSync(folderPath)) {
+          if (!file.endsWith('.jsonl')) continue;
+          const sessionId = file.slice(0, -'.jsonl'.length).toLowerCase();
+          sessionIds.add(sessionId);
+          const filePath = path.join(folderPath, file);
+          try {
+            const st = fs.statSync(filePath);
+            if (st.isFile() && st.size > 0) {
+              sessions.push({ sessionId, filePath, mtimeMs: st.mtimeMs });
+            }
+          } catch {
+            // Skip unreadable session file.
+          }
+        }
+      } catch {
+        // Skip unreadable project folder.
+      }
+    }
+  } catch {
+    return { sessions, sessionIds };
+  }
 
-    if (files.length === 0 || !files[0]) {
-      return {
-        fiveHour: { status: 'unavailable', windowMinutes: 300 },
-        weekly: { status: 'unavailable', windowMinutes: 10080 },
-      };
+  sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { sessions, sessionIds };
+}
+
+/** Reads deduplicated assistant message token counts from a single Claude session JSONL (tail-bounded). */
+function readSessionJsonlTokens(filePath: string): {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  model: string | null;
+} {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedTokens = 0;
+  let model: string | null = null;
+
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0) {
+      return { inputTokens, outputTokens, cachedTokens, model };
+    }
+    const readSize = Math.min(st.size, JSONL_TAIL_MAX_BYTES);
+    const fd = fs.openSync(filePath, 'r');
+    let chunk = '';
+    try {
+      const buf = Buffer.alloc(readSize);
+      fs.readSync(fd, buf, 0, readSize, Math.max(0, st.size - readSize));
+      chunk = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
     }
 
-    const record: StatusLineRecord = JSON.parse(fs.readFileSync(files[0].path, 'utf8'));
-    const windows = record.planLimits || [];
+    const lines = chunk.split('\n');
+    const startIdx = st.size > readSize ? 1 : 0;
+    const perMessage = new Map<string, { inT: number; outT: number; cacheT: number }>();
 
-    let fiveHour: WindowUtilization = { status: 'unavailable', windowMinutes: 300 };
-    let weekly: WindowUtilization = { status: 'unavailable', windowMinutes: 10080 };
+    for (let i = startIdx; i < lines.length; i++) {
+      const line = lines[i]?.trim();
+      if (!line) continue;
+      let parsed: Record<string, unknown> | null;
+      try {
+        parsed = asRecord(JSON.parse(line));
+      } catch {
+        continue;
+      }
+      if (!parsed || parsed['isSidechain'] === true) continue;
+      const msg = asRecord(parsed['message']);
+      if (!msg) continue;
+      if (typeof msg['model'] === 'string' && msg['model'].trim()) {
+        model = msg['model'].trim();
+      }
+      const usage = asRecord(msg['usage']);
+      if (!usage) continue;
 
-    for (const win of windows) {
-      const minutes = win.minutes ?? (win.id?.includes('5h') ? 300 : win.id?.includes('week') ? 10080 : null);
-      const used = win.usedPercent;
+      const inT = num(usage['input_tokens']) ?? 0;
+      const outT = num(usage['output_tokens']) ?? 0;
+      const cacheT =
+        (num(usage['cache_read_input_tokens']) ?? 0) +
+        (num(usage['cache_creation_input_tokens']) ?? 0);
+      if (inT + outT + cacheT === 0) continue;
 
-      if (used !== null && used !== undefined) {
-        const util: WindowUtilization = {
-          status: used === 0 ? 'zero' : 'available',
-          usedPercent: used,
-          windowMinutes: minutes ?? undefined,
-          resetsAt: win.resetsAt ?? undefined,
-        };
+      const msgKey =
+        (typeof msg['id'] === 'string' && msg['id']) ||
+        (typeof parsed['uuid'] === 'string' && parsed['uuid']) ||
+        `line-${i}`;
 
-        if (minutes === 300 || win.id?.toLowerCase().includes('5h') || win.id?.toLowerCase().includes('five')) {
-          fiveHour = util;
-        } else if (minutes === 10080 || win.id?.toLowerCase().includes('week') || win.id?.toLowerCase().includes('seven')) {
-          weekly = util;
-        }
+      const prev = perMessage.get(msgKey);
+      if (!prev || inT + outT + cacheT >= prev.inT + prev.outT + prev.cacheT) {
+        perMessage.set(msgKey, { inT, outT, cacheT });
       }
     }
 
-    return { fiveHour, weekly };
+    for (const u of perMessage.values()) {
+      inputTokens += u.inT;
+      outputTokens += u.outT;
+      cachedTokens += u.cacheT;
+    }
   } catch {
+    // Ignore session read error.
+  }
+
+  return { inputTokens, outputTokens, cachedTokens, model };
+}
+
+/** Reads Claude Code plan limits from statusline files attributed strictly to this profile. */
+export function readClaudeStatusLineLimits(
+  profile?: Pick<DiscoveredProfile, 'profileId' | 'profileDir' | 'canonicalDir'>,
+  sessionIds?: ReadonlySet<string>,
+  options: ClaudeCollectionOptions = {},
+): {
+  fiveHour: WindowUtilization;
+  weekly: WindowUtilization;
+  quotaWindows: WindowUtilization[];
+  observedAt: number | null;
+  hasAnyRecord: boolean;
+} {
+  const empty = {
+    fiveHour: { status: 'unavailable', windowMinutes: 300 } as WindowUtilization,
+    weekly: { status: 'unavailable', windowMinutes: 10080 } as WindowUtilization,
+    quotaWindows: [] as WindowUtilization[],
+    observedAt: null,
+    hasAnyRecord: false,
+  };
+
+  const dir = options.statusDir ?? agentStatusDir('claude-code');
+  const nowMs = options.nowMs ?? Date.now();
+  if (!fs.existsSync(dir)) return empty;
+
+  try {
+    const entries = fs.readdirSync(dir)
+      .filter((name) => name.endsWith('.json') && !name.endsWith('.tmp'));
+    const dated: { filePath: string; mtimeMs: number }[] = [];
+    for (const name of entries) {
+      const filePath = path.join(dir, name);
+      try {
+        const st = fs.statSync(filePath);
+        if (!st.isFile() || st.size === 0 || st.size > STATUS_MAX_BYTES) continue;
+        if (nowMs - st.mtimeMs > STATUS_MAX_AGE_MS) continue;
+        dated.push({ filePath, mtimeMs: st.mtimeMs });
+      } catch {
+        // Ignore transient stat failure.
+      }
+    }
+    dated.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const bounded = dated.slice(0, MAX_STATUS_FILES);
+
+    const profileHashes = profile ? profileHomeHashes(profile) : null;
+    let mergedWindows: PlanLimitWindow[] = [];
+    let latestObserved = 0;
+    let hasAnyRecord = false;
+
+    for (const entry of bounded) {
+      try {
+        const parsed = asRecord(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')));
+        if (parsed === null) continue;
+        if (
+          typeof parsed['v'] !== 'number' ||
+          !CLAUDE_STATUS_LINE_READABLE_VERSIONS.includes(parsed['v'])
+        ) {
+          continue;
+        }
+
+        if (profile && profileHashes) {
+          const decision = matchStatusRecordAttribution(parsed, profile, profileHashes);
+          if (decision === 'mismatched') continue;
+          if (decision === 'legacy-untagged') {
+            const sid = typeof parsed['sessionId'] === 'string' ? parsed['sessionId'].toLowerCase() : '';
+            if (!sid || !sessionIds?.has(sid)) continue;
+          }
+        }
+
+        hasAnyRecord = true;
+        const recordAt = num(parsed['at']) ?? entry.mtimeMs;
+        latestObserved = Math.max(latestObserved, recordAt);
+        const windows = planWindowsOfRecord(parsed);
+        if (windows && windows.length > 0) {
+          mergedWindows = mergePlanLimitWindows(mergedWindows, windows);
+        }
+      } catch {
+        // Ignore corrupted JSON record.
+      }
+    }
+
+    if (!hasAnyRecord) return empty;
+
+    const partitioned = partitionQuotaWindows(mergedWindows, nowMs);
+    const latestWindowObs = mergedWindows.reduce((max, w) => Math.max(max, w.observedAt), 0);
     return {
-      fiveHour: { status: 'unavailable', windowMinutes: 300 },
-      weekly: { status: 'unavailable', windowMinutes: 10080 },
+      fiveHour: partitioned.fiveHour,
+      weekly: partitioned.weekly,
+      quotaWindows: partitioned.allWindows,
+      observedAt: Math.max(latestObserved, latestWindowObs) || null,
+      hasAnyRecord: true,
     };
+  } catch {
+    return empty;
   }
 }
 
-export function collectClaudeUsage(profile: DiscoveredProfile): AgentProfileUsage {
-  if (profile.availability === 'missing') {
+function resolveClaudeStatusReason(
+  hasQuota: boolean,
+  allExpired: boolean,
+  anyStale: boolean,
+  tokensStale: boolean,
+  statusLineState: StatusLineState,
+): UsageStatusReason | undefined {
+  if (allExpired) return 'quota_expired';
+  if (hasQuota) return anyStale || tokensStale ? 'telemetry_stale' : undefined;
+  switch (statusLineState) {
+    case 'missing':
+      return 'statusline_missing';
+    case 'other-command':
+      return 'statusline_other_command';
+    case 'disabled':
+      return 'statusline_disabled';
+    case 'unreadable':
+      return 'statusline_unreadable';
+    case 'active':
+      return 'statusline_awaiting_event';
+  }
+}
+
+/** Collects full read-only usage telemetry for a Claude Code profile. */
+export function collectClaudeUsage(
+  profile: DiscoveredProfile,
+  options: ClaudeCollectionOptions = {},
+): AgentProfileUsage {
+  const provider = profile.defaultProvider || profile.provider || 'Anthropic';
+
+  if (profile.availability !== 'available') {
     return {
       profileId: profile.profileId,
       label: profile.label,
-      provider: profile.defaultProvider,
+      provider,
       model: null,
       profileDir: profile.profileDir,
       canonicalDir: profile.canonicalDir,
       isSharedStorage: profile.isSharedStorage,
       sharedWithProfileId: profile.sharedWithProfileId,
-      availability: 'missing',
+      availability: profile.availability,
       availabilityMessage: profile.availabilityMessage,
-      collectionStatus: 'missing',
-      collectionError: profile.availabilityMessage,
+      collectionStatus: profile.availability === 'missing' ? 'missing' : 'error',
+      telemetryOrigin: 'none',
+      statusLineState: 'missing',
+      statusReason: profile.availability === 'missing' ? 'missing_profile_dir' : undefined,
       fiveHourUtilization: { status: 'unavailable', windowMinutes: 300 },
       weeklyUtilization: { status: 'unavailable', windowMinutes: 10080 },
       tokens: { status: 'unavailable' },
@@ -217,22 +475,131 @@ export function collectClaudeUsage(profile: DiscoveredProfile): AgentProfileUsag
     };
   }
 
-  const statsPath = path.join(profile.profileDir, 'stats-cache.json');
-  const { tokens, cost, model, observedAt } = parseClaudeStatsCache(statsPath);
-  const { fiveHour, weekly } = readClaudeStatusLineLimits();
+  const statusLineState = readClaudeProfileStatusLineState(profile.profileDir);
+  const { sessions, sessionIds } = listClaudeProjectSessions(profile.profileDir);
+  const limits = readClaudeStatusLineLimits(profile, sessionIds, options);
+  const stats = parseClaudeStatsCache(path.join(profile.profileDir, 'stats-cache.json'));
 
-  const collectionStatus: CollectionStatus =
-    tokens.status === 'error' || cost.status === 'error'
-      ? 'error'
-      : tokens.status === 'available' || tokens.status === 'zero'
-        ? 'healthy'
-        : 'unavailable';
+  const cutoffMs = stats.cacheCutoffMs;
+  const postCacheSessions =
+    cutoffMs !== null
+      ? sessions.filter((s) => s.mtimeMs > cutoffMs + CACHE_STALE_GAP_MS)
+      : sessions;
+  const cacheIsStale = cutoffMs !== null && postCacheSessions.length > 0;
+
+  let tokens = stats.tokens;
+  let lastModel = stats.lastModel;
+  let tokensObservedAt = stats.observedAt;
+  let telemetryOrigin: TelemetryOrigin = 'none';
+
+  if (stats.tokens.status === 'available' || stats.tokens.status === 'zero') {
+    if (cacheIsStale) {
+      const sample = postCacheSessions.slice(0, MAX_RECENT_JSONL_SESSIONS);
+      let deltaIn = 0;
+      let deltaOut = 0;
+      let deltaCache = 0;
+      for (const s of sample) {
+        const parsed = readSessionJsonlTokens(s.filePath);
+        deltaIn += parsed.inputTokens;
+        deltaOut += parsed.outputTokens;
+        deltaCache += parsed.cachedTokens;
+        if (!lastModel && parsed.model) lastModel = parsed.model;
+      }
+      const latestPostMtime = Math.floor(postCacheSessions[0]!.mtimeMs);
+      tokens = {
+        ...stats.tokens,
+        inputTokens: (stats.tokens.inputTokens ?? 0) + deltaIn,
+        outputTokens: (stats.tokens.outputTokens ?? 0) + deltaOut,
+        cachedInputTokens: (stats.tokens.cachedInputTokens ?? 0) + deltaCache,
+        totalTokens: (stats.tokens.totalTokens ?? 0) + deltaIn + deltaOut + deltaCache,
+        scope: 'account-cache',
+        sessionsSampled: sample.length,
+        observedAt: latestPostMtime,
+        isStale: postCacheSessions.length > MAX_RECENT_JSONL_SESSIONS,
+      };
+      tokensObservedAt = latestPostMtime;
+      telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache-and-jsonl';
+    } else {
+      telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache';
+    }
+  } else if (sessions.length > 0) {
+    const sample = sessions.slice(0, MAX_RECENT_JSONL_SESSIONS);
+    let inT = 0;
+    let outT = 0;
+    let cacheT = 0;
+    for (const s of sample) {
+      const parsed = readSessionJsonlTokens(s.filePath);
+      inT += parsed.inputTokens;
+      outT += parsed.outputTokens;
+      cacheT += parsed.cachedTokens;
+      if (!lastModel && parsed.model) lastModel = parsed.model;
+    }
+    const total = inT + outT + cacheT;
+    const newestMtime = Math.floor(sessions[0]!.mtimeMs);
+    tokens = {
+      status: total === 0 ? 'zero' : 'available',
+      inputTokens: inT,
+      outputTokens: outT,
+      cachedInputTokens: cacheT > 0 ? cacheT : undefined,
+      totalTokens: total,
+      scope: 'recent-sessions',
+      sessionsSampled: sample.length,
+      observedAt: newestMtime,
+      isStale: sessions.length > MAX_RECENT_JSONL_SESSIONS,
+    };
+    tokensObservedAt = newestMtime;
+    telemetryOrigin = limits.hasAnyRecord ? 'statusline' : 'stats-cache-and-jsonl';
+  } else if (limits.hasAnyRecord) {
+    telemetryOrigin = 'statusline';
+  }
+
+  const has5h = limits.fiveHour.status === 'available' || limits.fiveHour.status === 'zero';
+  const hasWeekly = limits.weekly.status === 'available' || limits.weekly.status === 'zero';
+  const hasAnyQuota = limits.quotaWindows.length > 0 || has5h || hasWeekly;
+
+  const allExpired =
+    hasAnyQuota &&
+    (limits.quotaWindows.length > 0
+      ? limits.quotaWindows.every((w) => w.isExpired === true)
+      : [limits.fiveHour, limits.weekly]
+          .filter((w) => w.status === 'available' || w.status === 'zero')
+          .every((w) => w.isExpired === true));
+  const anyQuotaStale =
+    allExpired ||
+    limits.quotaWindows.some((w) => w.isStale === true) ||
+    limits.fiveHour.isStale === true ||
+    limits.weekly.isStale === true;
+  const tokensStale = tokens.isStale === true || (cacheIsStale && !hasAnyQuota);
+
+  const statusReason = resolveClaudeStatusReason(
+    hasAnyQuota,
+    allExpired,
+    anyQuotaStale,
+    tokensStale,
+    statusLineState,
+  );
+
+  let collectionStatus: CollectionStatus = 'unavailable';
+  if (stats.error && !hasAnyQuota && tokens.status === 'error') {
+    collectionStatus = 'error';
+  } else if (hasAnyQuota && !allExpired) {
+    collectionStatus = has5h && hasWeekly ? 'healthy' : 'partial';
+  } else if (tokens.status === 'available' || tokens.status === 'zero') {
+    collectionStatus = 'partial';
+  }
+
+  const observedAt =
+    Math.max(limits.observedAt ?? 0, tokensObservedAt ?? 0) || undefined;
+  const isStale = (anyQuotaStale || tokensStale) || undefined;
+  const quotaWindows = limits.quotaWindows.some((w) => w.windowId !== 'five_hour' && w.windowId !== 'seven_day')
+    ? limits.quotaWindows
+    : undefined;
 
   return {
     profileId: profile.profileId,
     label: profile.label,
-    provider: profile.defaultProvider,
-    model,
+    provider,
+    model: lastModel,
     profileDir: profile.profileDir,
     canonicalDir: profile.canonicalDir,
     isSharedStorage: profile.isSharedStorage,
@@ -240,10 +607,16 @@ export function collectClaudeUsage(profile: DiscoveredProfile): AgentProfileUsag
     availability: profile.availability,
     availabilityMessage: profile.availabilityMessage,
     collectionStatus,
+    collectionError: stats.error,
     observedAt,
-    fiveHourUtilization: fiveHour,
-    weeklyUtilization: weekly,
+    isStale,
+    telemetryOrigin,
+    statusLineState,
+    statusReason,
+    fiveHourUtilization: limits.fiveHour,
+    weeklyUtilization: limits.weekly,
+    quotaWindows,
     tokens,
-    cost,
+    cost: stats.cost,
   };
 }

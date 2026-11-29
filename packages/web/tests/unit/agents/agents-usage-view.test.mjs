@@ -11,9 +11,12 @@ import {
   formatPath,
   formatReset,
   formatResetCountdown,
+  formatStatusReason,
+  formatTokenScope,
   formatTokens,
   getProfileFamily,
   resolveResetTimestamp,
+  selectProfileQuotaWindows,
 } from '../../../src/features/agents/usage-format.ts';
 import {
   USAGE_REFRESH_INTERVAL_MS,
@@ -226,4 +229,40 @@ test('getProfileFamily correctly maps profiles to Codex, AGY, and Claude familie
 
   assert.equal(getProfileFamily({ profileId: 'claude-code', provider: 'Anthropic' }), 'Claude');
   assert.equal(getProfileFamily({ profileId: 'claude02', provider: 'Anthropic' }), 'Claude');
+});
+
+test('selectProfileQuotaWindows merges extra windows without duplicating 5h or weekly slots', () => {
+  const tr = (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k);
+  const items = selectProfileQuotaWindows(
+    {
+      profileId: 'agy06',
+      label: 'AGY 06',
+      provider: 'Google',
+      modelProvider: 'Anthropic',
+      model: 'Claude Sonnet 4.6',
+      profileDir: '~/.local/share/agy06-profile/home',
+      canonicalDir: '~/.local/share/agy06-profile/home',
+      isSharedStorage: false,
+      availability: 'available',
+      collectionStatus: 'healthy',
+      fiveHourUtilization: { status: 'available', windowId: 'five_hour', usedPercent: 10, windowMinutes: 300 },
+      weeklyUtilization: { status: 'available', windowId: 'gemini-weekly', label: 'gemini-weekly', usedPercent: 25, windowMinutes: 10080 },
+      quotaWindows: [
+        { status: 'available', windowId: 'five_hour', usedPercent: 10, windowMinutes: 300 },
+        { status: 'available', windowId: 'gemini-weekly', label: 'gemini-weekly', usedPercent: 25, windowMinutes: 10080 },
+        { status: 'available', windowId: 'claude-daily', label: 'claude-daily', usedPercent: 40, windowMinutes: 1440 },
+        { status: 'available', windowId: 'custom-tier', label: 'custom-tier', usedPercent: 5 },
+      ],
+      tokens: { status: 'available', totalTokens: 1000, scope: 'latest-turn' },
+      cost: { status: 'unsupported' },
+    },
+    tr,
+  );
+  assert.equal(items.length, 4);
+  assert.equal(items[1].customTag, 'gemini-weekly');
+  assert.equal(items[2].label, 'claude-daily');
+  assert.equal(items[3].label, 'custom-tier');
+  assert.equal(formatTokenScope({ status: 'available', scope: 'latest-turn' }, tr), 'usage.scope.latestTurn');
+  assert.equal(formatStatusReason({ statusReason: 'statusline_other_command' }, tr), 'usage.reason.statuslineOtherCommand');
+  assert.equal(filterProfiles([{ profileId: 'agy06', label: 'AGY 06', provider: 'Google', modelProvider: 'Anthropic', model: 'Claude' }], 'all', 'anthropic').length, 1);
 });

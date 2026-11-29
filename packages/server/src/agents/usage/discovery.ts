@@ -54,6 +54,8 @@ export interface DiscoveryOptions {
 /** Suffix of an additional account directory, e.g. `00`, `work`, `-personal`. */
 const ACCOUNT_SUFFIX = /^[-_]?([A-Za-z0-9][A-Za-z0-9_-]{0,31})$/;
 const CODEX_ACCOUNT_MARKERS = ['auth.json', 'config.toml'];
+const CLAUDE_ACCOUNT_MARKERS = ['settings.json', '.credentials.json', 'stats-cache.json'];
+const BACKUP_OR_PLUGIN_DIR = /(backup|reset|restore|snapshot|tmp|bak|flow)/i;
 
 function isDirectory(candidate: string): boolean {
   try {
@@ -121,6 +123,37 @@ function discoverAgyAccounts(home: string): MonitoredProfileConfig[] {
 }
 
 /**
+ * Additional Claude Code accounts: `~/.claude<suffix>` directories that represent
+ * real account profiles (excluding backups/snapshots) rather than backup archives.
+ */
+function discoverClaudeAccounts(
+  home: string,
+  standardDir: string,
+  which: (binaryName: string) => string | null,
+): MonitoredProfileConfig[] {
+  const result: MonitoredProfileConfig[] = [];
+  for (const entry of listEntries(home)) {
+    if (!entry.startsWith('.claude') || entry === '.claude') continue;
+    const rest = entry.slice('.claude'.length);
+    const suffix = accountSuffix(rest);
+    if (suffix === null || BACKUP_OR_PLUGIN_DIR.test(suffix)) continue;
+    const dir = path.join(home, entry);
+    if (!isDirectory(dir) || sameDirectory(dir, standardDir)) continue;
+    const profileId = 'claude' + rest;
+    const hasMarker = CLAUDE_ACCOUNT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)));
+    if (!hasMarker && which(profileId) === null) continue;
+    result.push({
+      profileId,
+      label: `Claude ${suffix}`,
+      defaultProvider: 'Anthropic',
+      binaryName: profileId,
+      profileDir: dir,
+    });
+  }
+  return result;
+}
+
+/**
  * Profiles to monitor, derived from this machine only:
  *  - one generic default per installed CLI (or existing standard home), using
  *    its standard home: CODEX_HOME or ~/.codex, ~ for AGY (~/.gemini), and
@@ -148,6 +181,7 @@ export function defaultMonitoredProfiles(options: DiscoveryOptions = {}): Monito
   if (which('claude') !== null || isDirectory(claudeDir)) {
     result.push({ profileId: 'claude-code', label: 'Claude Code', defaultProvider: 'Anthropic', binaryName: 'claude', profileDir: claudeDir });
   }
+  result.push(...discoverClaudeAccounts(home, claudeDir, which));
   return result;
 }
 
