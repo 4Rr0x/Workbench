@@ -9,9 +9,7 @@
  * `navigator.clipboard`.
  */
 
-export async function writeClipboard(text: string, isRemoteClient = false): Promise<boolean> {
-  if (typeof text !== 'string') return false;
-
+export async function writeClipboard(text: string | Promise<string>, isRemoteClient = false): Promise<boolean> {
   // 1. Local Electron desktop bridge
   if (
     !isRemoteClient &&
@@ -21,7 +19,7 @@ export async function writeClipboard(text: string, isRemoteClient = false): Prom
     try {
       const res = (await window.workbench.command({
         type: 'write-clipboard-text',
-        text,
+        text: typeof text === 'string' ? text : await text,
       })) as { ok?: boolean; error?: string } | undefined;
       if (res && res.ok) {
         return true;
@@ -34,7 +32,15 @@ export async function writeClipboard(text: string, isRemoteClient = false): Prom
   // 2. Standard Browser Clipboard API fallback
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(text);
+      if (typeof text !== 'string' && typeof ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function') {
+        // Register the write during the user gesture. The terminal archive can
+        // take multiple round trips to prepare, and some browsers require activation.
+        const contents = text.then(value => new Blob([value], { type: 'text/plain' }));
+        void contents.catch(() => {}); // The browser can reject before consuming it.
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': contents })]);
+      } else {
+        await navigator.clipboard.writeText(typeof text === 'string' ? text : await text);
+      }
       return true;
     } catch {
       return false;

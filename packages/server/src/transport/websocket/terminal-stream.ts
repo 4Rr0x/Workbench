@@ -3,7 +3,7 @@ import { workbenchEnv } from '@anvilary/workbench-shared/env';
  * One socket's view of terminal output.
  *
  * A stream owns, for a single connection: which terminals the socket is
- * attached to (an attachment is a lease identified by a symbol, so a stale
+ * attached to (an attachment is a lease with its own identity, so a stale
  * completion cannot revive a revoked grant), the replay in flight, output
  * batching and backpressure. Nothing here survives the socket: closing the
  * connection revokes every lease and the terminals keep running.
@@ -24,9 +24,13 @@ export interface TerminalStreamDeps {
   historyAccessReason: TerminalHistoryAccess['historyAccessReason'];
 }
 
+interface TerminalAttachment {
+  historyCopy?: { token: string; nextLine: number; endLine: number };
+}
+
 export interface TerminalStream {
   /** A lease is established in command order, independently of graphical replay. Its identity protects pending history reads and stale replay completions. */
-  readonly attachedTerminals: Map<TerminalId, symbol>;
+  readonly attachedTerminals: Map<TerminalId, TerminalAttachment>;
   readonly historyReads: Set<TerminalId>;
   readonly backpressure: OutputBackpressure;
   revokeTerminalAttachment(terminalId: TerminalId): void;
@@ -50,7 +54,7 @@ export function createTerminalStream(deps: TerminalStreamDeps): TerminalStream {
 
   // A lease is established in command order, independently of graphical replay.
   // Its identity protects pending history reads and stale replay completions.
-  const attachedTerminals = new Map<TerminalId, symbol>();
+  const attachedTerminals = new Map<TerminalId, TerminalAttachment>();
 
   const historyReads = new Set<TerminalId>();
 
@@ -105,7 +109,7 @@ export function createTerminalStream(deps: TerminalStreamDeps): TerminalStream {
     onFlush: (terminalId, data, offset) => {
       if (!attachedTerminals.has(terminalId) || socket.readyState !== socket.OPEN) return;
       if (historyAccessReason(terminalId) !== null) {
-        revokeTerminalAttachment(terminalId);
+        revokeUnauthorizedAttachment(terminalId);
         return;
       }
       const pending = replaying.get(terminalId);
@@ -124,7 +128,7 @@ export function createTerminalStream(deps: TerminalStreamDeps): TerminalStream {
   const listener: OutputListener = (terminalId, chunk, offset) => {
     if (!attachedTerminals.has(terminalId) || socket.readyState !== socket.OPEN) return;
     if (historyAccessReason(terminalId) !== null) {
-      revokeTerminalAttachment(terminalId);
+      revokeUnauthorizedAttachment(terminalId);
       return;
     }
     if (replaying.has(terminalId) || backpressure.shouldSend(terminalId)) {
@@ -191,11 +195,16 @@ export function createTerminalStream(deps: TerminalStreamDeps): TerminalStream {
     backpressure.forget(terminalId);
   };
 
+  const revokeUnauthorizedAttachment = (terminalId: TerminalId): void => {
+    revokeTerminalAttachment(terminalId);
+    send(socket, { type: 'terminal.history.revoked', terminalId });
+  };
+
   const historyBinding: HistoryBinding = {
     refresh: () => {
       for (const terminalId of attachedTerminals.keys()) {
         if (historyAccessReason(terminalId) !== null) {
-          revokeTerminalAttachment(terminalId);
+          revokeUnauthorizedAttachment(terminalId);
         }
       }
     },

@@ -44,6 +44,8 @@ test('terminal rendering, recovery, scrollbars and isolated Codex soak in Electr
     XDG_CONFIG_HOME: path.dirname(config), XDG_DATA_HOME: path.join(root, 'data'), XDG_CACHE_HOME: path.join(root, 'cache'),
     XDG_STATE_HOME: path.join(root, 'state'), WORKBENCH_NO_OPEN: '1', WORKBENCH_NO_RESTORE: '1' };
   for (const key of Object.keys(env)) if (/^(WORKBENCH_|MAW_|WORKBENCH_PORT)|(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET)/.test(key)) delete env[key];
+  env.WORKBENCH_NO_OPEN = '1';
+  env.WORKBENCH_NO_RESTORE = '1';
   env.WORKBENCH_PERSISTENT_PTY = '0';
   env.WORKBENCH_RUNTIME_DIR = path.join(root, 'runtime');
   let serverLog = '', desktop, originalIndex, testFailed = false;
@@ -144,6 +146,50 @@ window.ready = async () => {
           thumb:getComputedStyle(v,'::-webkit-scrollbar-thumb').backgroundColor } };
     }, i);
     const waitText = (i, marker) => until(async () => (await read(i)).text.includes(marker), marker);
+    const copyMenu = () => page.getByRole('menu', { name: 'Copy' });
+    async function osClipboard() {
+      const native = await desktop.evaluate(({ clipboard }) => clipboard.readText());
+      try {
+        const independent = execFileSync('xclip', ['-o', '-selection', 'clipboard'], {
+          encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 3000,
+        });
+        assert.equal(independent, native);
+        result.scenarios.independentClipboardReader = 'xclip';
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      return native;
+    }
+    async function dragText(index, needle, shift = false) {
+      const cells = await page.evaluate(({ index, needle }) => {
+        const t = window.term(index);
+        const b = t.buffer.active;
+        const rect = t.element.querySelector('.xterm-screen').getBoundingClientRect();
+        for (let y = 0; y < t.rows; y++) {
+          const line = b.getLine(b.viewportY + y)?.translateToString(true) || '';
+          const x = line.indexOf(needle);
+          if (x >= 0) return { start: rect.x + (x + 0.15) * rect.width / t.cols,
+            end: rect.x + (x + needle.length + 0.15) * rect.width / t.cols, y: rect.y + (y + 0.5) * rect.height / t.rows };
+        }
+        return null;
+      }, { index, needle });
+      assert.ok(cells, `Expected visible text ${needle}`);
+      if (shift) await page.keyboard.down('Shift');
+      await page.mouse.move(cells.start, cells.y);
+      await page.mouse.down();
+      await page.mouse.move(cells.end, cells.y, { steps: 10 });
+      await page.mouse.up();
+      if (shift) await page.keyboard.up('Shift');
+      assert.equal(await page.evaluate(index => window.term(index).getSelection(), index), needle);
+      return cells;
+    }
+    async function menuCopyAll() {
+      await page.locator('.wb-session-pane:not([hidden]) .xterm-screen').click({ button: 'right', position: { x: 100, y: 10 } });
+      await copyMenu().getByRole('menuitem', { name: 'Copy all' }).click();
+      await page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback-success')
+        .filter({ hasText: /history|retained output|available output/i }).waitFor();
+    }
+
 
     // Scrollback and scrollbar usability in normal screen, including focus elsewhere.
     const activeScrollbackLimit = 42000;
@@ -196,16 +242,99 @@ window.ready = async () => {
 
     await page.screenshot({ path: path.join(evidence, baseline ? 'before-scrollbar.png' : 'after-scrollbar.png') });
 
+    if (!baseline) {
+      await command(0, "printf 'COPY_%s\\n' DEEP_START; seq 1 43000; for i in {1..40}; do printf 'LONG %075d\\n' \"$i\"; done; printf 'COPY_%s\\n' VISIBLE_MARKER\r");
+      await waitText(0, 'COPY_VISIBLE_MARKER');
+      const terminal = await read(0);
+      assert.equal(terminal.text.includes('COPY_DEEP_START'), false, 'Old output must be outside xterm scrollback');
+      // The viewport scroll event settles after xterm updates its buffer.
+      // Wait for the real scroll position before calculating mouse coordinates.
+      await page.evaluate(() => {
+        const term = window.term(0);
+        term.focus();
+        const viewport = term.element.querySelector('.xterm-viewport');
+        viewport.scrollTop = viewport.scrollHeight;
+      });
+      await page.waitForFunction(() => {
+        const term = window.term(0);
+        const { viewportY, baseY } = term.buffer.active;
+        const viewport = term.element.querySelector('.xterm-viewport');
+        return viewportY === baseY && viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
+      });
+      const cells = await dragText(0, 'COPY_VISIBLE_MARKER');
+      await page.mouse.click(cells.end + 180, cells.y, { button: 'right' });
+      assert.equal(await copyMenu().getByRole('menuitem').count(), 2);
+      await page.screenshot({ path: path.join(evidence, 'clipboard-mouse-selection.png') });
+      const startManual = performance.now();
+      await copyMenu().getByRole('menuitem', { name: 'Copy', exact: true }).click();
+      assert.equal(await osClipboard(), 'COPY_VISIBLE_MARKER');
+      const manualMs = performance.now() - startManual;
+      await desktop.evaluate(({ clipboard }) => clipboard.writeText('before keyboard copy'));
+      await dragText(0, 'COPY_VISIBLE_MARKER');
+      await page.keyboard.press('Control+Shift+c');
+      assert.equal(await osClipboard(), 'COPY_VISIBLE_MARKER');
+      await desktop.evaluate(({ clipboard }) => {
+        globalThis.originalClipboardWrite = clipboard.writeText;
+        clipboard.writeText = () => { throw new Error('Fixture denied native clipboard write'); };
+      });
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { writeText: async () => { throw new Error('Fixture denied browser clipboard write'); } },
+        });
+      });
+      try {
+        await dragText(0, 'COPY_VISIBLE_MARKER');
+        await page.keyboard.press('Control+Shift+c');
+        await page.locator('.wb-pane-feedback-error').waitFor();
+        assert.equal(await page.evaluate(() => window.term(0).getSelection()), 'COPY_VISIBLE_MARKER');
+        assert.equal(await osClipboard(), 'COPY_VISIBLE_MARKER');
+      } finally {
+        await desktop.evaluate(({ clipboard }) => {
+          clipboard.writeText = globalThis.originalClipboardWrite;
+          delete globalThis.originalClipboardWrite;
+        });
+        await page.evaluate(() => { delete navigator.clipboard; });
+      }
+
+      const box = await page.locator('.wb-session-pane:not([hidden]) .xterm-screen').boundingBox();
+      const startedLarge = performance.now();
+      await page.mouse.move(box.x + 2, box.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.75, box.y + box.height - 40, { steps: 10 });
+      await page.mouse.up();
+      const large = await page.evaluate(() => window.term(0).getSelection());
+      assert.ok(large.length > 1000, 'A large visible selection must span multiple lines');
+      await page.keyboard.press('Control+Shift+c');
+      assert.equal(await osClipboard(), large);
+      const largeVisibleMs = performance.now() - startedLarge;
+
+      const startAll = performance.now();
+      await menuCopyAll();
+      const all = await osClipboard();
+      assert.equal(all.split('COPY_DEEP_START').length, 2);
+      assert.equal(all.split('COPY_VISIBLE_MARKER').length, 2);
+      assert.ok(all.indexOf('COPY_DEEP_START') < all.indexOf('COPY_VISIBLE_MARKER'));
+      await desktop.evaluate(({ clipboard }) => clipboard.writeText('before select-all copy'));
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+Shift+c');
+      await until(async () => (await desktop.evaluate(({ clipboard }) => clipboard.readText())) === all, 'select-all clipboard');
+      assert.equal(await osClipboard(), all);
+      result.scenarios.clipboardNormal = {
+        characters: all.length, manualMs, largeVisibleCharacters: large.length, largeVisibleMs,
+        allAndShortcutMs: performance.now() - startAll,
+      };
+    }
+
     // Both PTYs run independently. Emit >256KiB while preserving a stationary
     // title on the alternate screen. A raw suffix cannot reconstruct that title.
     const script = path.join(root, 'tui.mjs');
     await writeFile(script, `process.stdin.setRawMode(true);process.stdin.resume();
 const out=s=>process.stdout.write(s);
-out('\\x1b[?1049h\\x1b[2J\\x1b[HRETAINED_TUI_HEADER');
+out('\\x1b[?1049h\\x1b[?1002h\\x1b[?1006h\\x1b[2J\\x1b[HRETAINED_TUI_HEADER');
 for(let i=0;i<16000;i++)out('\\x1b[3;1H\\x1b[38;2;120;40;230mFRAME '+i+' 🚀界');
 out('\\x1b[0m\\x1b[5;1HTUI_READY');
 process.on('SIGWINCH',()=>out('\\x1b[6;1HSIZE '+process.stdout.columns+'x'+process.stdout.rows+'     '));
-process.stdin.on('data',d=>{if(d.includes(113)){out('\\x1b[?1049l');process.exit(0)}});`);
+process.stdin.on('data',d=>{if(d.includes(113)){out('\\x1b[?1002l\\x1b[?1006l\\x1b[?1049l');process.exit(0)}});`);
     await command(1, "printf 'BACKGROUND_ISOLATED\\n'\r");
     await command(0, `node '${script}'\r`);
     await waitText(0, 'TUI_READY');
@@ -235,6 +364,20 @@ process.stdin.on('data',d=>{if(d.includes(113)){out('\\x1b[?1049l');process.exit
     await page.screenshot({ path: path.join(evidence, baseline ? 'before-recovery.png' : 'after-recovery.png') });
     if (baseline) assert.equal(result.scenarios.recovery.headerAfterRemount, false, 'baseline must reproduce lost TUI state');
     else assert.equal(result.scenarios.recovery.headerAfterRemount, true);
+    if (!baseline) {
+      const manual = 'RETAINED_TUI_HEADER';
+      await dragText(0, manual, true);
+      await page.keyboard.press('Control+Shift+c');
+      assert.equal(await osClipboard(), manual);
+      const start = performance.now();
+      await menuCopyAll();
+      const transcript = await osClipboard();
+      assert.ok(transcript.includes(manual));
+      assert.ok(transcript.includes('TUI_READY'));
+      assert.match(await page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback').innerText(), /transcript/i);
+      await page.screenshot({ path: path.join(evidence, 'clipboard-retained-tui.png') });
+      result.scenarios.clipboardRestoredTui = { characters: transcript.length, elapsedMs: performance.now() - start };
+    }
     // Rapid physical window resizing must settle to matching PTY dimensions.
     for (const [width,height] of [[980,680],[1100,760],[840,620],[1180,800]]) {
       await desktop.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(...size),[width,height]);

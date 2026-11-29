@@ -5,8 +5,6 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { WEB_ROOT } from '../../helpers/paths.mjs';
@@ -21,6 +19,12 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
+import xtermCss from '@xterm/xterm/css/xterm.css';
+import { setTerminalCtrlAPassthrough } from './src/features/terminals/terminal-shortcut-preference.ts';
+const styles = document.createElement('style');
+styles.textContent = xtermCss;
+document.head.append(styles);
+window.setPassthrough = setTerminalCtrlAPassthrough;
 
 const opened = [];
 const origOpen = Terminal.prototype.open;
@@ -40,6 +44,8 @@ window.workbench = {
   command: async (cmd) => {
     window.clipboardCalls.push(cmd);
     if (cmd.type === 'write-clipboard-text') {
+      if (window.delayWrite) await new Promise(resolve => { window.finishWrite = resolve; });
+      if (window.failWrites) return { ok: false };
       window.clipboardStore = cmd.text;
       return { ok: true };
     }
@@ -66,14 +72,32 @@ function session(id, tabId, name, terminalId, kind, order, selected) {
 }
 
 const listeners = new Set();
+const statusListeners = new Set();
 const connection = {
   getStatus: () => 'open',
-  onStatus: () => () => {},
+  onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+  isRemoteClient: () => Boolean(window.remoteClipboard),
   onReopen: () => () => {},
   onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   send(message) { window.sent.push(message); return true; },
-  sendImmediate(message) { window.sent.push(message); return true; },
+  sendImmediate(message) {
+    window.sent.push(message);
+    if (message.type === 'terminal.history.page' && message.copy) {
+      const respond = () => {
+        const { terminalId, requestId, copy } = message;
+        const { pages = [[]], prunedLines = 0 } = window.histories?.[terminalId] || {};
+        const n = copy === 'start' ? 0 : copy.nextLine;
+        window.emit({ type: 'terminal.history.data', requestId, terminalId, page: 0, pageSize: 1000,
+          lines: pages[n], totalLines: pages.flat().length, totalPages: 0, prunedLines,
+          hasMore: n + 1 < pages.length, copy: { token: terminalId, nextLine: n + 1 } });
+      };
+      if (window.holdHistory) window.replyHistory = respond;
+      else queueMicrotask(respond);
+    }
+    return true;
+  },
 };
+window.status = status => { for (const fn of statusListeners) fn(status); };
 window.emit = (message) => { for (const fn of listeners) fn(message); };
 
 function Harness() {
@@ -90,7 +114,7 @@ function Harness() {
   };
   return React.createElement(WorkspaceView, {
     workspace, profiles: [], sessions, webTabs: [], connection, request,
-    sendImmediate: connection.sendImmediate, online: true, onDone() {}, onSaveLayout: async () => {},
+    online: true, onDone() {}, onSaveLayout: async () => {},
   });
 }
 createRoot(document.getElementById('root')).render(React.createElement(Harness));
@@ -110,7 +134,7 @@ function browserExecutable() {
   return undefined;
 }
 
-test('terminal selection and clipboard acceptance: selection, copy all, copy last, feedback and shortcuts', { timeout: 120000 }, async (t) => {
+test('terminal selection and clipboard acceptance: real drags, retained copy, lifecycle and shortcuts', { timeout: 120000 }, async (t) => {
   const executablePath = browserExecutable();
   if (!executablePath) {
     t.skip('Chromium is not installed');
@@ -122,7 +146,7 @@ test('terminal selection and clipboard acceptance: selection, copy all, copy las
     write: false,
     format: 'esm',
     jsx: 'automatic',
-    loader: { '.css': 'empty' },
+    loader: { '.css': 'text' },
     logLevel: 'silent',
   });
   const server = createServer((req, res) => {
@@ -149,7 +173,7 @@ test('terminal selection and clipboard acceptance: selection, copy all, copy las
       .wb-context-menu button{display:block;width:100%;text-align:left;background:none;border:none;color:white;padding:4px 8px;cursor:pointer}
       .wb-context-menu button:disabled{color:#666;cursor:default}
       .wb-pane-feedback{position:absolute;bottom:20px;right:20px;background:#333;color:white;padding:6px 12px;border-radius:4px;z-index:1000}
-    </style></head><body><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>`);
+    </style></head><body><input id="other-input" value="unrelated text"><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, executablePath });
@@ -167,214 +191,217 @@ test('terminal selection and clipboard acceptance: selection, copy all, copy las
   await page.waitForFunction(() => window.terminals?.length === 2);
   await page.locator('[role="tab"]').nth(0).click();
 
-  // 1. Write structured shell output to Terminal A
+
+  const screen = () => page.locator('.wb-session-pane:not([hidden]) .xterm-screen');
+  const menu = page.getByRole('menu', { name: 'Copy' });
+  const copy = menu.getByRole('menuitem', { name: 'Copy', exact: true });
+  const copyAll = menu.getByRole('menuitem', { name: 'Copy all' });
+  const feedback = page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback');
+  const clip = () => page.evaluate(() => window.clipboardStore);
+  const selection = (index = 0) => page.evaluate(n => window.terminals[n].getSelection(), index);
+  const write = (index, data) => page.evaluate(({ index, data }) => new Promise(resolve => {
+    window.terminals[index].write(data, resolve);
+  }), { index, data });
+  const assertClip = async text => {
+    await page.waitForFunction(text => window.clipboardStore === text, text);
+    assert.equal(await clip(), text);
+  };
+  const drag = async (index, row, start, end, shift = false) => {
+    const box = await screen().boundingBox();
+    const { cols, rows } = await page.evaluate(n => ({ cols: window.terminals[n].cols, rows: window.terminals[n].rows }), index);
+    const x = col => box.x + (col + 0.15) * box.width / cols;
+    const y = box.y + (row + 0.5) * box.height / rows;
+    if (shift) await page.keyboard.down('Shift');
+    await page.mouse.move(x(start), y);
+    await page.mouse.down();
+    await page.mouse.move(x(end), y, { steps: 8 });
+    await page.mouse.up();
+    if (shift) await page.keyboard.up('Shift');
+    return selection(index);
+  };
+  const openMenu = () => screen().click({ button: 'right', position: { x: 160, y: 12 } });
+
+  await write(0, 'Manual selection fixture\r\nSecond selected line\r\n');
+  await openMenu();
+  assert.equal(await menu.getByRole('menuitem').count(), 2);
+  assert.equal(await copy.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+
+  const first = await drag(0, 0, 0, 16);
+  assert.equal(first, 'Manual selection');
+  await openMenu();
+  assert.equal(await selection(), first);
+  await copy.click();
+  await assertClip(first);
+  assert.equal(await selection(), '');
+
+  const second = await drag(0, 1, 0, 15);
+  assert.equal(second, 'Second selected');
   await page.evaluate(() => {
-    const term = window.terminals[0];
-    term.write('user@host:~$ git status\r\nOn branch fix/maw-terminal-clipboard\r\nnothing to commit, working tree clean\r\nuser@host:~$ ');
-  });
-  await page.waitForTimeout(100);
-
-  // 2. Select text and copy via context menu
-  await page.evaluate(() => {
-    const term = window.terminals[0];
-    term.select(0, 1, 36); // Select 'On branch fix/maw-terminal-clipboard'
-  });
-
-  // Open context menu via right-click
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 200, y: 200 } });
-  await page.waitForSelector('.wb-context-menu');
-
-  // Verify 'Copy selection' button is enabled
-  const copySelBtn = page.getByRole('menuitem', { name: 'Copy selection' });
-  assert.equal(await copySelBtn.isDisabled(), false, 'Copy selection must be enabled when text is selected');
-
-  // Click Copy Selection
-  await copySelBtn.click();
-  await page.waitForTimeout(50);
-
-  // Verify clipboard bridge received the selection
-  const clipStore1 = await page.evaluate(() => window.clipboardStore);
-  assert.ok(clipStore1.includes('On branch fix/maw-terminal-clipboard'), 'Clipboard bridge received selected text');
-
-  // Verify success feedback toast is shown in active pane
-  const feedbackToast = await page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback').textContent();
-  assert.equal(feedbackToast, 'Copied', 'Success toast displays "Copied"');
-
-  // 3. Test Select All via context menu
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 200, y: 200 } });
-  await page.waitForSelector('.wb-context-menu');
-  await page.getByRole('menuitem', { name: 'Select all' }).click();
-
-  const selAllText = await page.evaluate(() => window.terminals[0].getSelection());
-  assert.ok(selAllText.includes('user@host:~$ git status'), 'Select all selected the terminal buffer');
-  assert.ok(selAllText.includes('nothing to commit'), 'Select all includes entire output');
-
-  // 4. Test Copy All via context menu
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 200, y: 200 } });
-  await page.waitForSelector('.wb-context-menu');
-  await page.getByRole('menuitem', { name: 'Copy all' }).click();
-
-  const clipStore2 = await page.evaluate(() => window.clipboardStore);
-  assert.ok(clipStore2.includes('On branch fix/maw-terminal-clipboard'), 'Copy all wrote full buffer to clipboard');
-
-  // 5. Test Copy Last Output via context menu
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 200, y: 200 } });
-  await page.waitForSelector('.wb-context-menu');
-  await page.getByRole('menuitem', { name: 'Copy last output' }).click();
-
-  const clipStore3 = await page.evaluate(() => window.clipboardStore);
-  assert.equal(
-    clipStore3,
-    'On branch fix/maw-terminal-clipboard\nnothing to commit, working tree clean',
-    'Copy last output cleanly extracted the command output between prompts'
-  );
-
-  // 6. Test Alternate-Screen / Codex buffer limitations and "Available buffer copied" message
-  // Switch to Tab B (Codex CLI)
-  await page.getByRole('tab', { name: /Codex CLI B/i }).click();
-  await page.waitForTimeout(100);
-
-  // Enter alternate buffer mode in Terminal B
-  await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.write('\x1b[?1049h'); // Enter alternate screen
-    term.write('┌─ Codex CLI v0.8.1 ──────────────────────┐\r\n│ Active session in alternate buffer       │\r\n└─────────────────────────────────────────┘');
-  });
-  await page.waitForTimeout(100);
-
-  // Trigger Copy All on Codex alternate screen
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 200, y: 200 } });
-  await page.waitForSelector('.wb-context-menu');
-  await page.getByRole('menuitem', { name: 'Copy all' }).click();
-
-  const altClip = await page.evaluate(() => window.clipboardStore);
-  assert.ok(altClip.includes('Codex CLI v0.8.1'), 'Copy all in alternate screen copied the active TUI content');
-
-  const altToast = await page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback').textContent();
-  assert.equal(altToast, 'Available buffer copied', 'Alternate screen copy displays accurate limitation toast: "Available buffer copied"');
-
-  // 7. Test Keyboard Shortcut Ctrl+Shift+V (Terminal Paste)
-  await page.evaluate(() => {
-    window.sent = [];
-    window.clipboardStore = 'pasted command line 42';
-    const term = window.terminals[1];
-    const target = term.textarea ?? term.element;
-    target.dispatchEvent(new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'v',
-      code: 'KeyV',
-      ctrlKey: true,
-      shiftKey: true,
-    }));
-  });
-  await page.waitForTimeout(50);
-
-  const pastedInput = await page.evaluate(() =>
-    window.sent.filter((m) => m.type === 'input' && m.data === 'pasted command line 42')
-  );
-  assert.equal(pastedInput.length, 1, 'Ctrl+Shift+V pasted clipboard content into terminal PTY');
-
-  // 8. Test Keyboard Shortcut Ctrl+C in Alternate Screen passes through to PTY
-  const handled = await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.select(0, 0, 10); // Even with selection active in alternate screen!
-    const target = term.textarea ?? term.element;
-    const evt = new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'c',
-      code: 'KeyC',
-      ctrlKey: true,
-      shiftKey: false,
+    window.failWrites = true;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } },
     });
-    return target.dispatchEvent(evt);
   });
-  assert.equal(handled, true, 'Ctrl+C in alternate screen must not be intercepted, reaching PTY as interrupt/cancel');
+  await page.keyboard.press('Control+Shift+c');
+  await page.waitForFunction(() => document.querySelector('.wb-pane-feedback-error'));
+  assert.equal(await selection(), second);
+  assert.equal(await clip(), first);
+  await page.evaluate(() => { delete navigator.clipboard; window.failWrites = false; window.delayWrite = true; });
+  await page.keyboard.press('Control+Shift+c');
+  await page.waitForFunction(() => window.finishWrite);
+  const newer = await drag(0, 0, 7, 16);
+  await write(0, 'Streaming output\r\n');
+  await page.evaluate(() => { window.delayWrite = false; window.finishWrite(); });
+  await assertClip(second);
+  assert.equal(await selection(), newer, 'Late success must preserve newer selection');
 
-  // 9. Test selection highlight DOM properties: pointer-events: none and multi-row coverage
   await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.select(2, 0, 80); // multi-line selection
-  });
-  await page.waitForTimeout(50);
-
-  const selInfo = await page.evaluate(() => {
-    const term = window.terminals[1];
-    const selEl = term.element.querySelector('.xterm-selection');
-    return {
-      hasSelection: term.hasSelection(),
-      pointerEvents: selEl ? window.getComputedStyle(selEl).pointerEvents : null,
-      divsCount: selEl ? selEl.querySelectorAll('div').length : 0,
+    window.histories = {
+      'term-a': { pages: [['Older than the renderer\r', 'identical', 'identical'], ['  indent  世界 🚀\r', 'Current output']] },
+      'term-b': { pages: [['\x1b[?1049h\x1b[HAlternate response\r']], prunedLines: 8 },
     };
+    window.sent = [];
   });
-  assert.equal(selInfo.hasSelection, true, 'Terminal has active selection');
-  assert.equal(selInfo.pointerEvents, 'none', 'Selection container must have pointer-events: none so it does not block interactions');
-
-  // 10. Test Escape key clears selection
   await page.evaluate(() => {
-    const term = window.terminals[1];
-    const target = term.textarea ?? term.element;
-    target.dispatchEvent(new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'Escape',
-      code: 'Escape',
-    }));
+    window.emit({ type: 'terminal.replay', terminalId: 'term-a', reset: true,
+      data: 'Manual selection fixture\r\nREPLAY_ONLY_MARKER\r\n' });
+    window.emit({ type: 'terminal.output', terminalId: 'term-a', data: 'LIVE_ONLY_MARKER\r\n' });
   });
-  await page.waitForTimeout(50);
+  await page.waitForFunction(() => {
+    const buffer = window.terminals[0].buffer.active;
+    return buffer.getLine(1)?.translateToString(true) === 'REPLAY_ONLY_MARKER' &&
+      buffer.getLine(2)?.translateToString(true) === 'LIVE_ONLY_MARKER';
+  });
+  const archive = 'Older than the renderer\nidentical\nidentical\n  indent  世界 🚀\nCurrent output';
+  await page.keyboard.press('Control+a');
+  assert.ok((await selection()).includes('Manual selection'));
+  await page.keyboard.press('Control+Shift+c');
+  await assertClip(archive);
+  await feedback.filter({ hasText: 'Screen-only output may be missing.' }).waitFor({ timeout: 3000 });
+  assert.equal(await selection(), '');
+  await page.evaluate(() => { window.clipboardStore = 'before menu copy'; });
+  await openMenu();
+  await copyAll.click();
+  await page.waitForFunction(() => window.clipboardCalls.filter(c => c.text?.startsWith('Older')).length === 2);
+  await assertClip(archive);
+  assert.equal(await page.evaluate(() => window.sent.some(m => m.type === 'input')), false);
 
-  const hasSelAfterEscape = await page.evaluate(() => window.terminals[1].hasSelection());
-  assert.equal(hasSelAfterEscape, false, 'Pressing Escape must clear the active selection highlight');
+  await page.evaluate(() => window.setPassthrough(true));
+  await page.keyboard.press('Control+a');
+  await page.waitForFunction(() => window.sent.some(m => m.type === 'input' && m.data === '\x01'));
+  assert.equal(await selection(), '');
+  await page.keyboard.press('Control+Shift+a');
+  assert.ok((await selection()).includes('Manual selection'));
+  await page.keyboard.press('Escape');
+  await page.locator('#other-input').focus();
+  await page.keyboard.press('Control+a');
+  assert.equal(await page.locator('#other-input').evaluate(el => el.selectionEnd - el.selectionStart), 14);
+  assert.equal(await selection(), '');
 
-  // 11. Test Ctrl+Shift+C copies selection and immediately clears selection
+  // The remote path writes through Chromium's clipboard with a delayed page response.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => { window.remoteClipboard = true; window.holdHistory = true; });
+  await openMenu();
+  await copyAll.click();
+  await page.waitForFunction(() => window.replyHistory);
   await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.select(0, 0, 10);
-    const target = term.textarea ?? term.element;
-    target.dispatchEvent(new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'c',
-      code: 'KeyC',
-      ctrlKey: true,
-      shiftKey: true,
-    }));
+    window.holdHistory = false;
+    window.replyHistory();
+    window.replyHistory = null;
   });
-  await page.waitForTimeout(50);
+  await page.waitForFunction(async text => await navigator.clipboard.readText() === text, archive);
+  await page.evaluate(() => { window.remoteClipboard = false; window.holdHistory = true; });
+  await openMenu();
+  await copyAll.click();
+  await page.waitForFunction(() => window.replyHistory);
+  await page.getByRole('tab', { name: /Codex CLI B/i }).click();
+  await page.evaluate(() => { window.holdHistory = false; window.replyHistory(); window.replyHistory = null; });
+  assert.equal(await selection(0), '');
+  assert.equal(await clip(), archive, 'A stale reply after switching terminals leaves clipboard intact');
+  await write(1, '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[7mAlternate response\x1b[0m');
+  assert.equal(await drag(1, 0, 0, 18), '', 'Plain mouse gestures remain available to the application');
+  await openMenu();
+  assert.equal(await copy.isDisabled(), true);
+  assert.match(await menu.getAttribute('aria-description') ?? '', /Hold Shift/);
+  await page.keyboard.press('Control+Shift+c');
+  await page.waitForFunction(() => document.querySelector('.wb-pane-feedback')?.textContent.includes('Hold Shift'));
+  const alt = await drag(1, 0, 0, 18, true);
+  assert.equal(alt, 'Alternate response');
+  await page.keyboard.press('Control+Shift+c');
+  await assertClip(alt);
 
-  const hasSelAfterCopy = await page.evaluate(() => window.terminals[1].hasSelection());
-  assert.equal(hasSelAfterCopy, false, 'Ctrl+Shift+C must clear selection after copying to clipboard');
+  await page.evaluate(() => { window.clipboardStore = 'preexisting'; window.sent = []; });
+  await openMenu();
+  await copyAll.click();
+  await assertClip(alt);
+  assert.match(await feedback.innerText(), /history is missing.*transcript/);
+  assert.equal(await page.evaluate(() => window.sent.some(m => m.type === 'input')), false);
 
-  // 12. Test Context Menu "Copy selection" copies and clears selection
+  await drag(1, 0, 0, 10, true);
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(() => window.sent.some(m => m.type === 'input' && m.data === '\x03'));
+  await page.evaluate(() => { window.clipboardStore = 'pasted command line 42'; });
+  await page.keyboard.press('Control+Shift+v');
+  await page.waitForFunction(() => window.sent.filter(m => m.type === 'input' && m.data === 'pasted command line 42').length === 1);
+  await page.keyboard.press('Control+Shift+a');
+  assert.ok((await selection(1)).includes(alt));
+  await page.evaluate(() => window.emit({ type: 'terminal.history.revoked', terminalId: 'term-b' }));
+  assert.equal(await selection(1), '');
+  await page.keyboard.press('Shift+F10');
+  await menu.waitFor();
+  assert.equal(await copy.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Control+Shift+f');
+  await page.locator('.wb-terminal-search-input').waitFor();
+  // Bounded responses near the native character limit. Keep the fixture's
+  // clipboard payload in the browser so measuring doesn't serialize it to Node.
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: /Shell A/i }).click();
+  const cdp = await page.context().newCDPSession(page);
   await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.select(0, 1, 15);
+    window.clipboardCalls = [];
+    window.histories['term-a'].pages = [
+      ...Array.from({ length: 24 }, () => ['x'.repeat(999999)]),
+      ['x'.repeat(1000000)],
+    ];
+    window.longCopyStats = { last: performance.now(), maxFrameMs: 0 };
+    const sample = time => {
+      const stats = window.longCopyStats;
+      stats.maxFrameMs = Math.max(stats.maxFrameMs, time - stats.last);
+      stats.last = time;
+      if (!stats.done) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
   });
-  await page.waitForTimeout(50);
+  const before = await cdp.send('Runtime.getHeapUsage');
+  let started = performance.now();
+  await openMenu();
+  await copyAll.click();
+  await page.waitForFunction(() => window.clipboardStore.length === 25_000_000);
+  const acceptedMs = performance.now() - started;
+  const after = await cdp.send('Runtime.getHeapUsage');
 
-  await page.locator('.wb-session-pane:not([hidden])').click({ button: 'right', position: { x: 250, y: 250 } });
-  await page.waitForSelector('.wb-context-menu');
-  await page.getByRole('menuitem', { name: 'Copy selection' }).click();
-  await page.waitForTimeout(50);
-
-  const hasSelAfterMenuCopy = await page.evaluate(() => window.terminals[1].hasSelection());
-  assert.equal(hasSelAfterMenuCopy, false, 'Context menu Copy selection must clear selection after copying');
-
-  // 13. Test clicking container letterbox clears selection
   await page.evaluate(() => {
-    const term = window.terminals[1];
-    term.select(0, 0, 10);
+    window.clipboardStore = 'prior clipboard';
+    window.histories['term-a'].pages.push(['x']);
+    window.clipboardCalls = [];
   });
-  await page.waitForTimeout(50);
-
-  await page.evaluate(() => {
-    const term = window.terminals[1];
-    const container = term.element.parentElement;
-    container.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, target: container }));
+  started = performance.now();
+  await openMenu();
+  await copyAll.click();
+  await page.waitForFunction(() => document.querySelector('.wb-pane-feedback-error')?.textContent.includes('25 million'));
+  assert.equal(await clip(), 'prior clipboard');
+  assert.equal(await page.evaluate(() => window.clipboardCalls.length), 0);
+  const maxFrameMs = await page.evaluate(() => {
+    window.longCopyStats.done = true;
+    return window.longCopyStats.maxFrameMs;
   });
-  await page.waitForTimeout(50);
+  console.log('clipboard limit fixture', {
+    acceptedMs: Math.round(acceptedMs), rejectedMs: Math.round(performance.now() - started),
+    heapDeltaBytes: after.usedSize - before.usedSize, maxFrameMs: Math.round(maxFrameMs),
+  });
 
-  const hasSelAfterContainerClick = await page.evaluate(() => window.terminals[1].hasSelection());
-  assert.equal(hasSelAfterContainerClick, false, 'Clicking container letterbox clears active selection');
 });

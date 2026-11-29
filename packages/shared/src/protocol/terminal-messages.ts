@@ -193,6 +193,13 @@ export interface ServerTerminalExitMessage {
   signal: number | null;
 }
 
+const MAX_TERMINAL_COPY_PAGE_BYTES = 1024 * 1024;
+
+export interface TerminalHistoryCopyCursor {
+  token: string;
+  nextLine: number;
+}
+
 /**
  * El cliente pide una pagina del historial persistente de una terminal.
  * Las paginas son 0-indexed; la 0 es la mas reciente.
@@ -205,6 +212,8 @@ export interface ClientTerminalHistoryPageMessage {
   /** Direccion de la paginacion: backward (por omision, hacia el pasado) o forward. */
   direction?: 'backward' | 'forward';
   /** ID unico de esta solicitud para cancelacion y deduplicacion. */
+  /** Start a bounded archive copy or continue it under the same attachment. */
+  copy?: 'start' | TerminalHistoryCopyCursor;
   requestId: string;
 }
 
@@ -228,12 +237,19 @@ export interface ServerTerminalHistoryDataMessage {
   droppedBytes?: number;
   /** Some output was lost or could not be read or recovered reliably. */
   incomplete?: boolean;
+  /** Present on bounded archive copy responses, including the final page. */
+  copy?: TerminalHistoryCopyCursor;
+  /** Incomplete line at the start boundary, delivered in the first response only. */
+  copyTail?: string;
   direction?: 'backward' | 'forward';
 }
 
-/**
- * El servidor no pudo atender la solicitud de historial.
- */
+/** The server invalidated an attachment that the renderer still holds. */
+export interface ServerTerminalHistoryRevokedMessage {
+  type: 'terminal.history.revoked';
+  terminalId: TerminalId;
+}
+
 export interface ServerTerminalHistoryErrorMessage {
   type: 'terminal.history.error';
   terminalId: TerminalId;
@@ -290,9 +306,20 @@ export type ServerTerminalMessage =
   | ServerTerminalClosedMessage
   | ServerTerminalHistoryDataMessage
   | ServerTerminalHistoryErrorMessage
+  | ServerTerminalHistoryRevokedMessage
   | ServerTerminalActivityMessage;
 
 /** Parses the client messages of this family. `undefined` means the type belongs to another family; `null` means an invalid message. */
+function parseHistoryCopyCursor(value: unknown): TerminalHistoryCopyCursor | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const cursor = value as UnknownRecord;
+  const token = asNonEmptyString(cursor['token']);
+  const nextLine = asNonNegativeInt(cursor['nextLine']);
+  return token !== null && token.length <= 64 && nextLine !== null && Number.isSafeInteger(nextLine)
+    ? { token, nextLine }
+    : null;
+}
+
 export function parseClientTerminalMessage(record: UnknownRecord): ClientTerminalMessage | null | undefined {
   switch (record['type']) {
     case 'input': {
@@ -374,7 +401,11 @@ export function parseClientTerminalMessage(record: UnknownRecord): ClientTermina
           typeof page !== 'number' || !Number.isSafeInteger(page) || page < 0 || page > 1_000_000 ||
           typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000 ||
           (direction !== 'backward' && direction !== 'forward')) return null;
-      return { type: 'terminal.history.page', terminalId, requestId, page, pageSize, direction };
+      const rawCopy = record['copy'];
+      const copy = rawCopy === 'start' ? 'start' : parseHistoryCopyCursor(rawCopy);
+      if (rawCopy !== undefined && copy === null) return null;
+      return { type: 'terminal.history.page', terminalId, requestId, page, pageSize, direction,
+        ...(copy !== null ? { copy } : {}) };
     }
     case 'terminal.rename': {
       const terminalId = asNonEmptyString(record['terminalId']);
@@ -459,9 +490,44 @@ export function parseServerTerminalMessage(record: UnknownRecord): ServerTermina
         signal: typeof rawSignal === 'number' ? rawSignal : null,
       };
     }
+    case 'terminal.history.data': {
+      const terminalId = asNonEmptyString(record['terminalId']);
+      const requestId = asNonEmptyString(record['requestId']);
+      const page = asNonNegativeInt(record['page']);
+      const pageSize = asPositiveInt(record['pageSize']);
+      const totalLines = asNonNegativeInt(record['totalLines']);
+      const totalPages = asNonNegativeInt(record['totalPages']);
+      const lines = asStringArray(record['lines']);
+      const hasMore = asBoolean(record['hasMore']);
+      const prunedLines = asNonNegativeInt(record['prunedLines']);
+      const droppedBytes = asNonNegativeInt(record['droppedBytes']);
+      const direction = asLiteral(record['direction'], ['forward', 'backward'] as const);
+      const incomplete = asBoolean(record['incomplete']);
+      const copy = parseHistoryCopyCursor(record['copy']);
+      const copyTail = asString(record['copyTail']);
+      if (terminalId === null || requestId === null || page === null || pageSize === null ||
+          totalLines === null || totalPages === null || lines === null || hasMore === null ||
+          (record['copy'] !== undefined && copy === null) ||
+          (record['copyTail'] !== undefined && (copy === null || copyTail === null ||
+            copyTail.length > MAX_TERMINAL_COPY_PAGE_BYTES))) return null;
+      if (copy !== null && lines.reduce((size, line) => size + line.length + 1, 0) > MAX_TERMINAL_COPY_PAGE_BYTES) return null;
+      return { type: 'terminal.history.data', terminalId, requestId, page, pageSize, totalLines, totalPages,
+        lines, hasMore, ...(prunedLines !== null ? { prunedLines } : {}),
+        ...(droppedBytes !== null ? { droppedBytes } : {}), ...(direction !== null ? { direction } : {}),
+        ...(incomplete !== null ? { incomplete } : {}), ...(copy !== null ? { copy } : {}),
+        ...(copyTail !== null ? { copyTail } : {}) };
+    }
+    case 'terminal.history.error': {
+      const terminalId = asNonEmptyString(record['terminalId']);
+      const requestId = asNonEmptyString(record['requestId']);
+      const reason = asNonEmptyString(record['reason']);
+      return terminalId === null || requestId === null || reason === null
+        ? null : { type: 'terminal.history.error', terminalId, requestId, reason };
+    }
+    case 'terminal.history.revoked':
     case 'terminal.closed': {
       const terminalId = asNonEmptyString(record['terminalId']);
-      return terminalId === null ? null : { type: 'terminal.closed', terminalId };
+      return terminalId === null ? null : { type: record['type'], terminalId };
     }
     case 'terminal.activity': {
       const terminalId = asNonEmptyString(record['terminalId']);

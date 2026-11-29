@@ -163,6 +163,16 @@ export function buildSettingsSearchCatalog({
     keywords: ['terminal', 'console', 'shell', 'bash', 'zsh', 'sh', 'command line'],
   });
 
+  items.push({
+    id: 'terminal-ctrl-a',
+    tabId: 'terminal',
+    targetId: 'setting-card-terminal-shortcuts',
+    categoryName: t('settings.category.terminal'),
+    title: t('settings.terminal.ctrlA'),
+    description: t('settings.terminal.ctrlASend'),
+    keywords: ['terminal', 'clipboard', 'shortcut', 'ctrl+a', 'select all', 'readline', 'tmux'],
+  });
+
   for (const shell of shellChoices) {
     items.push({
       id: `terminal-shell-${shell.id}`,

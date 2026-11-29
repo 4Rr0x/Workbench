@@ -1,121 +1,40 @@
 # Terminal selection and clipboard
 
-How terminal selection, copy and paste work in the web terminal (xterm.js) and the desktop shell, and the security invariants of the clipboard bridge. Related: [history](history.md), [persistent PTY supervisor](ptyd.md).
+Right-click inside a terminal to open **Copy** and **Copy all**. **Copy** is enabled when xterm has a selection. Here is how the selection starts:
 
-## Clipboard Architecture
+- When mouse reporting is off, an ordinary drag selects text in xterm.
+- When mouse reporting is on, ordinary drags go to the application. Hold **Shift** on Linux or Windows while dragging to select text in xterm. With no selection, the copy menu tooltip and **Ctrl+Shift+C** feedback show the supported gesture.
+- Application-owned highlights and search decorations can appear without a text selection. **Copy** and **Ctrl+Shift+C** read xterm's current selection.
 
-Workbench operates as an Electron multi-process application with isolated renderer contexts and optional remote browser clients. The clipboard architecture implements a clean separation of concerns:
+While output streams, xterm can preserve a selection if its cells remain available. When a program redraws selected cells, copying reads the text xterm reports at the moment you invoke the action. A buffer switch or reset replay clears the selection. An in-progress clipboard write uses the text captured when copying started.
 
-```
-[Renderer / SessionPane / TerminalView]
-                   │
-                   ▼
-      writeClipboard(text, isRemote)
-                   │
-       ┌───────────┴───────────┐
-       │                       │
- (Desktop Electron)     (Remote Web Client / Fallback)
-       │                       │
-       ▼                       ▼
-workbench.command      navigator.clipboard.writeText
-       │
-       ▼ (IPC: validCommand policy check)
-[Desktop Main Process: Electron clipboard.writeText]
-```
+## Keyboard shortcuts
 
-### Security and Isolation Invariants:
-1. Strict IPC Payload Validation:
-   The Electron main process validates all commands through `validCommand()` in `policy.mjs`. `write-clipboard-text` requires `exact(value, ['type', 'text'])`, ensures `typeof text === 'string'`, and enforces a hard ceiling of 25,000,000 characters. `read-clipboard-text` requires `exact(value, ['type'])`.
-2. Text-Only Operation:
-   The bridge only reads and writes plain text. No arbitrary system commands, filesystem paths, or executable buffers are accepted.
-3. Separation of Copy and Paste:
-   Copy operations never dispatch PTY input. Paste operations explicitly read clipboard text and construct an `{ type: 'input', terminalId, data }` message directed solely to the active session's PTY.
-4. Remote Client Safety:
-   When running as a remote browser client (`isRemoteClient === true`), the desktop bridge is skipped to prevent attempting IPC on non-Electron hosts.
+These shortcuts apply while the terminal owns keyboard focus. Text fields, editors, browser pages and search inputs keep their own shortcuts.
 
-## Selection Handling and Large Highlight Diagnosis
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+A | Select all retained content for this terminal. |
+| Ctrl+Shift+A | Select all, including when Ctrl+A is passed through. |
+| Ctrl+Shift+C | Copy the selection. After Select all, copy the same retained range as **Copy all**. |
+| Ctrl+Shift+V | Paste into the focused terminal. |
+| Ctrl+Shift+F | Open terminal search. |
+| Escape | Clear the selection or cancel a history copy in progress. Use Escape to dismiss an open menu. |
+| Ctrl+C | Copy a selection in a normal terminal. With no selection, or when a full-screen or mouse-reporting application is active, send Ctrl+C to the application. |
+| Shift+F10 | Open the terminal context menu from the keyboard. |
 
-To address the reported issue regarding large blue highlighted regions at the bottom of Codex terminal panes, the ten specific inspection targets were analyzed and resolved:
+Under **Settings → Terminal → Ctrl+A behavior**, choose **Send Ctrl+A to the terminal application** to restore shell line editing and application shortcuts such as the Tmux prefix. This preference belongs to the browser or desktop window. The default is **Select all terminal content**.
 
-### xterm.js Selection Rendering and Selection Lifecycle
-- Selection Model: Managed by `SelectionModel` with `selectionStart` `[col, row]` and `selectionEnd` `[col, row]`.
-- Mouse Event Lifecycle: In `SelectionService`, primary button (button 0, detail 1) sets `selectionStart` to mouse coordinates, clears `selectionEnd`, and attaches `mousemove` and `mouseup` listeners to `document`. `mousemove` updates `selectionEnd` and schedules a debounced refresh via `requestAnimationFrame`.
-- DOM Rendering: By default, xterm uses `DomRenderer`. The selection is drawn inside `.xterm-selection` (`div`), which contains rectangular child divs with explicit pixel `top`, `left`, `width`, and `height`.
-- Keyboard Input Clearing: User keystrokes trigger `onUserInput` in `SelectionService`, which immediately calls `this.clearSelection()`.
-- Right-Click Preservation: Right-clicking with an active selection preserves `selectionStart` and `selectionEnd` so the context menu can act on the selection.
+Successful **Copy** clears the copied selection if it still belongs to the same renderer and has not changed. Failed writes leave the selection available for retry. A new drag replaces Select all. Switching terminals or workspaces, revoking the attachment, or remounting the renderer clears the intent.
 
-### Why the Highlighted Region Extends Across the Terminal Width
-In xterm's `DomRenderer`:
-```ts
-// Draw middle rows
-const middleRowsCount = viewportCappedEndRow - viewportCappedStartRow - 1;
-documentFragment.appendChild(this._createSelectionElement(viewportCappedStartRow + 1, 0, this._bufferService.cols, middleRowsCount));
-```
-Every intermediate row between `start[1]` and `end[1]` is drawn from column `0` to column `cols` (`width = cols * cellWidth`, i.e., 100% width of the terminal grid).
-When a user drags downward across rows, xterm treats the 2D grid as a sequence of fixed-width lines. Consequently, every intermediate line spans the full width of the terminal, even if it contains few characters or is entirely empty.
+## What Copy all includes
 
-### Actual Selected Text, Empty Cells, Wrapped Lines, and Boundaries
-- Empty Cells in Codex Alternate Buffer: Codex CLI runs in the alternate screen buffer (`\x1b[?1049h`). In Codex, header and conversation lines occupy upper rows, the input prompt is placed in the lower-middle region, and all rows below the prompt down to the terminal bottom (`rows - 1`) are blank grid cells.
-- Visual Highlighting vs Text Extraction: When a selection extends downward into these blank rows, xterm renders full-width highlight rectangles across those empty cells. However, when `getSelection()` extracts text, `translateBufferLineToString(y, true)` strips trailing whitespace (`trimRight = true`). Therefore, empty cells on blank rows contribute only empty strings separated by newlines (`\n\n`), NOT garbled or corrupted text.
-- Wrapped Lines: On lines where text wraps (`line.isWrapped === true`), xterm highlights across the entire column width up to column `cols` because the logical text wraps directly onto the next line.
+**Copy all** collects the terminal's available [persistent history](history.md) in order, including recorded output beyond the 42,000-line live scrollback. It captures a boundary when the server handles the first copy request. Output after that boundary remains available to the next copy. Select all highlights the live buffer and uses the same boundary when you actually copy. A terminal with no recorded output uses its current live buffer.
 
-### Selection Overlays and Pointer Events
-In `DomRenderer` CSS:
-```css
-.xterm-selection {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 1;
-  pointer-events: none;
-}
-```
-`.xterm-selection` has `pointer-events: none`. Its child highlight divs do not set `pointer-events: auto`, so they inherit `pointer-events: none`.
-Pointer events (clicks, drags, right-clicks) pass directly through the highlight divs to the underlying `.xterm-screen` and terminal elements. The overlay does not physically block clicks or prevent new selections.
-The user sensation of "blocking" was caused by visual occlusion: a massive solid slate-blue (`#2f3542`) block covering the bottom rows, combined with sticky selection retention where copying or pressing Escape did not clear the highlight.
+Copy all uses the archive once. This preserves repeated output and avoids duplicating overlapping scrollback. Visible output can be absent from a populated archive, including output emitted before recording began or captured only by the supervisor while the backend was offline. A renderer restore displays the replay checkpoint and does not import it into the archive. The archive's line positions cannot be matched safely to the replay byte offsets. The completion message warns that screen-only output may be missing.
 
-### Replacing and Clearing Selections
-- Left-Click Clearing: Clicking with button 0 on any character cell dispatches `mousedown` with `detail: 1`, calling `_handleSingleClick()`. This resets `selectionEnd = undefined`, collapsing the selection (`hasSelection` becomes `false`).
-- Letterbox Container Click: When clicking outside the character grid in the `.terminal-surface` letterbox margin, the new pointerdown listener calls `terminal.clearSelection()`.
-- Escape Key: Pressing `Escape` when `terminal.hasSelection()` is true now calls `terminal.clearSelection()` and returns `false`, immediately dismissing the highlight.
-- Copy Actions: Both `Ctrl+Shift+C` and the context menu `Copy selection` action now call `terminal.clearSelection()` immediately upon copying.
+The first copy request flushes queued history and captures any remaining partial line with the retained boundary. New output after that boundary is excluded. If a page has been pruned or cannot be read, the copy advances through the original range and reports known loss. Full-screen redraws appear as a transcript that can repeat or omit parts of earlier screens.
 
-### Resizing, Pane Switching, and Workspace Switching
-- Resizing: On window or split-pane resize, `FitAddon` recalculates `cols` and `rows`. `DomRenderer.handleResize` reclamps selection coordinates to the new dimensions and redraws the highlight without overflow.
-- Pane Switching: `SessionPane` preserves the mounted terminal instance when hidden/unhidden. Active selection state and scroll position are retained without memory corruption.
-- Workspace Switching: Switching workspaces unmounts background panes, clearing terminal instance references and preventing cross-workspace selection retention.
+The text clipboard limit is 25 million UTF-16 code units. Workbench rejects oversized copies and leaves the clipboard contents intact. The history drawer can still copy loaded pages. Workbench has no terminal archive export-to-file action.
 
-### Accessibility of Text Behind or Adjacent to Selection
-- Text remains in `.xterm-rows` behind `.xterm-selection`.
-- Because `.xterm-selection` has `pointer-events: none`, right-clicking over selected text successfully captures the target and invokes `handleContextMenu`.
-- Path candidate detection (`terminalPathCandidate(selection, cwd)`) inspects highlighted text to enable file operations in the context menu.
-
-### Verification of Copy Selection Content
-- Verified that `copy('selection')` retrieves only text between `selectionStart` and `selectionEnd`.
-- Trailing whitespace on blank rows is trimmed by `translateBufferLineToString(y, true)`.
-- Copy operations never copy content from other terminal sessions or outside the active selection range.
-
-### Independent Testing of Ordinary Shell vs Codex TUI
-- Ordinary Shell: Linear scrollback buffer; wrapped lines correctly joined by `extractBufferText`; prompt boundary heuristics detect command start/end for `copy('last')`.
-- Codex TUI: Fixed-size alternate screen buffer (`buffer.length === rows`); `copy('all')` extracts the active screen and provides truthful user feedback ("Available buffer copied"); `Ctrl+C` passes directly to PTY for Codex interrupts.
-
-### Preserving Standard xterm.js Selection Semantics
-- We preserve xterm.js native selection rendering rather than replacing it with fragile custom DOM overlays.
-- Standard terminal semantics (drag-to-select, double-click word, triple-click line, click-to-clear) are preserved intact.
-
-## Alternate-Screen Limitations
-
-xterm.js implements ANSI alternate screen buffer switching (`\x1b[?1049h` and `\x1b[?1049l`):
-- Architecture:
-  In xterm.js, the alternate screen buffer does not maintain a scrollback history buffer. The buffer length is strictly clamped to the number of visible rows (`buffer.length === rows`).
-- Codex Behavior:
-  When Codex CLI or other full-screen terminal tools run in alternate-screen mode, prior turns or prompts that have scrolled off the alternate screen grid are not retained in xterm.js memory.
-- Workbench Truthfulness Guarantee:
-  Workbench does not invent non-existent history or silently copy stale data from `term.buffer.normal` (which only contains pre-Codex shell history). When `copy('all')` is invoked in an alternate-screen session, Workbench extracts the active buffer and informs the user via the localized notification: "Available buffer copied".
-
-## Remaining Limitations
-
-1. xterm.js Alternate Buffer Historical Scrollback:
-   As documented in Section 6, alternate screen buffers in xterm.js do not maintain historical scrollback. Full historical turns from long-running Codex sessions that have scrolled out of the TUI viewport cannot be retrieved from xterm.js buffer memory.
-2. Remote Web Client Browser Permissions:
-   When Workbench is accessed from a remote web browser rather than the Electron desktop shell, clipboard operations must fall back to `navigator.clipboard`. In remote browsers, document focus and permission prompt restrictions apply.
+Local Electron uses its existing native text clipboard bridge. Browser tabs and remote clients use their own browser's clipboard and permissions. Workbench reports a failure if clipboard access is denied.

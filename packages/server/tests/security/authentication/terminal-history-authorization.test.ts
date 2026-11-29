@@ -206,7 +206,7 @@ test('Session Authorization: terminal.history.page rejects unauthorized access a
     noAuth: false,
     historyStoreFactory: terminalId => {
       storesCreated++;
-      const history = new TerminalHistoryStore(terminalId, { baseDir: path.join(tempDir, 'history'), maxQueueBytes: 64 });
+      const history = new TerminalHistoryStore(terminalId, { baseDir: path.join(tempDir, 'history'), maxQueueBytes: 64, maxSegmentLines: 2 });
       stores.set(terminalId, history);
       return history;
     },
@@ -383,6 +383,21 @@ test('Session Authorization: terminal.history.page rejects unauthorized access a
   assert.equal(reattachedReply.page, 0);
 
   const history = stores.get(terminalId)!;
+  history.push('copy-a\ncopy-b\ncopy-c\ncopy-d\n');
+  wsA.send(JSON.stringify({ type: 'terminal.history.page', terminalId, page: 0, copy: 'start', requestId: 'copy-start' }));
+  const copyStart = await waiterA.waitFor(m => m.requestId === 'copy-start');
+  assert.equal(copyStart.type, 'terminal.history.data');
+  assert.ok(copyStart.hasMore);
+  assert.ok(copyStart.copy.token);
+  wsB.send(JSON.stringify({ type: 'terminal.history.page', terminalId, page: 0, copy: copyStart.copy, requestId: 'copy-other-socket' }));
+  const otherSocket = await waiterB.waitFor(m => m.requestId === 'copy-other-socket');
+  assert.equal(otherSocket.type, 'terminal.history.error');
+  wsA.send(JSON.stringify({ type: 'terminal.attach', terminalId, cols: 80, rows: 24 }));
+  wsA.send(JSON.stringify({ type: 'terminal.history.page', terminalId, page: 0, copy: copyStart.copy, requestId: 'copy-after-reattach' }));
+  const expired = await waiterA.waitFor(m => m.requestId === 'copy-after-reattach');
+  assert.equal(expired.type, 'terminal.history.error');
+  assert.equal(expired.reason, 'History copy expired');
+
   const originalGetPage = history.getPage.bind(history);
   let releaseRead!: () => void;
   let enteredRead!: () => void;
@@ -453,6 +468,8 @@ test('Session Authorization: terminal.history.page rejects unauthorized access a
   lifecycle = 'stopping';
   agencyRuntime.emit('changed', { id: sessionId });
   lifecycle = 'running';
+  const notice = await waiterA.waitFor(m => m.type === 'terminal.history.revoked' && m.terminalId === terminalId);
+  assert.equal(notice.terminalId, terminalId);
   releasePermission();
   const revokedPermission = await waiterA.waitFor(m => m.requestId === 'permission-read');
   assert.equal(revokedPermission.type, 'terminal.history.error');

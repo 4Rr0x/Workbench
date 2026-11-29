@@ -1,4 +1,9 @@
 import type { ConsoleShellId } from '@anvilary/workbench-shared';
+import { useState } from 'react';
+import {
+  setTerminalCtrlAPassthrough,
+  terminalCtrlAPassthrough,
+} from '../../terminals/terminal-shortcut-preference.js';
 import { t } from '../../../i18n/index.js';
 import type { AppSettingsApi } from '../useAppSettings.js';
 import { CollapsibleSubsection } from '../CollapsibleSubsection.js';
@@ -24,8 +29,30 @@ export function TerminalSettingsSection({
   expandSignal,
   onSelectShell,
 }: TerminalSettingsSectionProps): JSX.Element {
+  const [passthrough, setPassthrough] = useState(terminalCtrlAPassthrough);
   return (
     <div className="wb-settings-groups">
+      <CollapsibleSubsection
+        id="setting-card-terminal-shortcuts"
+        title={t('settings.terminal.ctrlA')}
+        highlighted={highlightedCardId === 'setting-card-terminal-shortcuts'}
+        forceExpanded={highlightedCardId === 'setting-card-terminal-shortcuts'}
+        expandSignal={expandSignal}
+      >
+        <div className="wb-settings-choices" role="radiogroup" aria-label={t('settings.terminal.ctrlA')}>
+          {[false, true].map(send => (
+            <label key={String(send)} className="wb-settings-choice">
+              <input type="radio" name="terminal-ctrl-a" checked={passthrough === send} onChange={() => {
+                setTerminalCtrlAPassthrough(send);
+                setPassthrough(send);
+              }} />
+              <span className="wb-settings-choice-label">
+                {t(send ? 'settings.terminal.ctrlASend' : 'settings.terminal.ctrlASelect')}
+              </span>
+            </label>
+          ))}
+        </div>
+      </CollapsibleSubsection>
       <CollapsibleSubsection
         id="setting-card-console"
         title={t('settings.section.console')}

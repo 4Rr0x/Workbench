@@ -443,6 +443,13 @@ test('SettingsDialog acceptance suite: 2-pane navigation, tabs, accessibility, a
     await page.waitForTimeout(100);
     const terminalTitle = await page.textContent('.wb-settings-section-title');
     assert.equal(terminalTitle.trim(), 'Terminal');
+    const selectAll = page.getByRole('radio', { name: 'Select all terminal content' });
+    const passThrough = page.getByRole('radio', { name: 'Send Ctrl+A to the terminal application' });
+    assert.equal(await selectAll.isChecked(), true);
+    await passThrough.check();
+    assert.equal(await passThrough.isChecked(), true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('workbench.terminal-ctrl-a')), 'send');
+    await selectAll.check();
     const shellRadios = await page.locator('input[name="console-shell"]').count();
     assert.equal(shellRadios, 4, 'Expected auto + 3 installed shells');
     await page.screenshot({ path: path.join(artifactDir, 'screenshots', 'settings-after-terminal.png') });
