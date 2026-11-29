@@ -180,6 +180,7 @@ window.ready = async () => {
       await page.mouse.move(cells.end, cells.y, { steps: 10 });
       await page.mouse.up();
       if (shift) await page.keyboard.up('Shift');
+      assert.equal(await page.evaluate(index => window.term(index).getSelection(), index), needle);
       return cells;
     }
     async function menuCopyAll() {
@@ -246,7 +247,20 @@ window.ready = async () => {
       await waitText(0, 'COPY_VISIBLE_MARKER');
       const terminal = await read(0);
       assert.equal(terminal.text.includes('COPY_DEEP_START'), false, 'Old output must be outside xterm scrollback');
-      await page.evaluate(() => window.term(0).scrollToBottom());
+      // The viewport scroll event settles after xterm updates its buffer.
+      // Wait for the real scroll position before calculating mouse coordinates.
+      await page.evaluate(() => {
+        const term = window.term(0);
+        term.focus();
+        const viewport = term.element.querySelector('.xterm-viewport');
+        viewport.scrollTop = viewport.scrollHeight;
+      });
+      await page.waitForFunction(() => {
+        const term = window.term(0);
+        const { viewportY, baseY } = term.buffer.active;
+        const viewport = term.element.querySelector('.xterm-viewport');
+        return viewportY === baseY && viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
+      });
       const cells = await dragText(0, 'COPY_VISIBLE_MARKER');
       await page.mouse.click(cells.end + 180, cells.y, { button: 'right' });
       assert.equal(await copyMenu().getByRole('menuitem').count(), 2);
