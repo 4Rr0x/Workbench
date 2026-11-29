@@ -93,11 +93,12 @@ function resolvedProfileId() {
   return typeof raw === 'string' && PROFILE_ID.test(raw) ? raw : null;
 }
 
-function accountHashOf(email) {
+function accountHashOf(email, homeHash) {
   if (typeof email !== 'string') return null;
   const normalized = email.trim().toLowerCase();
   if (normalized.length === 0) return null;
-  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  const scope = homeHash || 'global';
+  return createHash('sha256').update('wb-agy-account-v1:' + scope + ':' + normalized).digest('hex').slice(0, 16);
 }
 
 function minutesOf(name) {
@@ -169,13 +170,14 @@ process.stdin.on('end', () => {
     const target = path.join(dir, id.toLowerCase() + '.json');
     const now = Date.now();
     const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
+    const homeHash = canonicalHomeHash(homeDir);
     const record = {
       v: ${STATUS_LINE_SCRIPT_VERSION},
       at: now,
       conversationId: id.toLowerCase(),
-      homeHash: canonicalHomeHash(homeDir),
+      homeHash,
       profileId: resolvedProfileId(),
-      accountHash: accountHashOf(input.email),
+      accountHash: accountHashOf(input.email, homeHash),
       agentState: str(input.agent_state),
       toolConfirmationPending: input.tool_confirmation_pending === true,
       cycleMode: str(input.cycle_mode),

@@ -610,8 +610,10 @@ describe('Agents Usage Backend', () => {
         assert.equal(mainRes.fiveHourUtilization.status, 'zero');
         assert.equal(mainRes.fiveHourUtilization.usedPercent, 0);
         assert.equal(mainRes.weeklyUtilization.usedPercent, 27);
-        assert.equal(mainRes.tokens.totalTokens, 1700, 'Must deduplicate streaming chunks and ignore pre-cache messages');
-        assert.equal(mainRes.tokens.sessionsSampled, 1);
+        assert.equal(mainRes.tokens.totalTokens, 1200, 'Calendar-date cache boundary must not fold unanchored JSONL deltas');
+        assert.equal(mainRes.tokens.isPartial, true);
+        assert.equal(mainRes.tokens.isStale, true);
+        assert.equal(mainRes.tokens.totalPostCacheSessions, 1);
 
         assert.equal(workRes.statusLineState, 'other-command');
         assert.equal(workRes.statusReason, 'statusline_other_command');
@@ -701,6 +703,41 @@ describe('Agents Usage Backend', () => {
         assert.equal(agyUsage.quotaWindows?.[0]?.windowId, 'new-5h');
         assert.equal(agyUsage.tokens.totalTokens, 1700);
         assert.ok(agyUsage.statusLineSetup?.fragment?.includes('stack_with_default'));
+
+        // 3b. Legacy untagged record claimed by two independent profiles via shared/symlinked brain dir must be rejected as ambiguous
+        const sharedBrain = join(root, 'shared-brain');
+        const ambConv = '44444444-4444-4444-4444-44444444444d';
+        await mkdir(join(sharedBrain, ambConv), { recursive: true });
+        const prof1 = join(root, 'amb-p1');
+        const prof2 = join(root, 'amb-p2');
+        await mkdir(join(prof1, '.gemini', 'antigravity-cli'), { recursive: true });
+        await mkdir(join(prof2, '.gemini', 'antigravity-cli'), { recursive: true });
+        await symlink(sharedBrain, join(prof1, '.gemini', 'antigravity-cli', 'brain'));
+        await symlink(sharedBrain, join(prof2, '.gemini', 'antigravity-cli', 'brain'));
+        await writeFile(
+          join(statusDir, `${ambConv}.json`),
+          JSON.stringify({
+            v: 2,
+            at: nowMs,
+            conversationId: ambConv,
+            model: { id: 'gemini-4', displayName: 'Gemini 4' },
+            contextWindow: { totalInputTokens: 500, totalOutputTokens: 50, currentUsage: null },
+            planLimits: [{ id: 'five_hour', minutes: 300, usedPercent: 44, resetsAt: nowMs + 3600_000, observedAt: nowMs }],
+          }),
+        );
+        const ambCollector = new AgentsUsageCollector({
+          configs: [
+            { profileId: 'agy-p1', label: 'AGY P1', agentType: 'antigravity', defaultProvider: 'Google', profileDir: prof1 },
+            { profileId: 'agy-p2', label: 'AGY P2', agentType: 'antigravity', defaultProvider: 'Google', profileDir: prof2 },
+          ],
+          cacheTtlMs: 0,
+          antigravityStatusDir: statusDir,
+          integrationsPath: integrationsDir,
+          nowMs,
+        });
+        const ambSnap = await ambCollector.getSnapshot(true);
+        assert.equal(ambSnap.profiles[0]!.fiveHourUtilization.status, 'unavailable', 'Ambiguous legacy record via symlinked brain must not attribute to P1');
+        assert.equal(ambSnap.profiles[1]!.fiveHourUtilization.status, 'unavailable', 'Ambiguous legacy record via symlinked brain must not attribute to P2');
 
         // 4. Backup directories with auth.json must be excluded in discovery
         const backupRoot = join(root, 'backup-home');

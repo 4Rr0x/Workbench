@@ -69,6 +69,9 @@ export class AgentsUsageCollector {
 
     const profilePromises = discovered.map((profile) => {
       const siblingProfileIds = siblingsByCanonical.get(profile.canonicalDir);
+      const otherProfileDirs = discovered
+        .filter((other) => other.canonicalDir !== profile.canonicalDir)
+        .map((other) => other.profileDir);
       try {
         if (profile.profileId.startsWith('codex')) {
           return Promise.resolve(collectCodexUsage(profile));
@@ -77,6 +80,7 @@ export class AgentsUsageCollector {
             statusDir: this.options.claudeStatusDir,
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
+            otherProfileDirs,
             nowMs: effectiveNow,
           }));
         } else if (profile.profileId.startsWith('agy')) {
@@ -84,6 +88,7 @@ export class AgentsUsageCollector {
             statusDir: this.options.antigravityStatusDir,
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
+            otherProfileDirs,
             nowMs: effectiveNow,
           }));
         } else {
@@ -94,6 +99,7 @@ export class AgentsUsageCollector {
               statusDir: this.options.claudeStatusDir,
               integrationsPath: this.options.integrationsPath,
               siblingProfileIds,
+              otherProfileDirs,
               nowMs: effectiveNow,
             }));
           }
@@ -101,6 +107,7 @@ export class AgentsUsageCollector {
             statusDir: this.options.antigravityStatusDir,
             integrationsPath: this.options.integrationsPath,
             siblingProfileIds,
+            otherProfileDirs,
             nowMs: effectiveNow,
           }));
         }

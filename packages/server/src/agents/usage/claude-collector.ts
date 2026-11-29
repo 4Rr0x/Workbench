@@ -41,8 +41,6 @@ const MAX_STATUS_FILES = 200;
 const STATUS_MAX_BYTES = 64 * 1024;
 const STATUS_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 const MAX_PROJECT_DIRS = 128;
-const MAX_EXACT_DELTA_FILES = 16;
-const MAX_EXACT_DELTA_FILE_BYTES = 512 * 1024;
 const MAX_RECENT_JSONL_SESSIONS = 4;
 const JSONL_TAIL_MAX_BYTES = 64 * 1024;
 const CACHE_STALE_GAP_MS = 12 * 60 * 60 * 1000;
@@ -51,6 +49,7 @@ export interface ClaudeCollectionOptions {
   readonly statusDir?: string;
   readonly integrationsPath?: string;
   readonly siblingProfileIds?: ReadonlySet<string>;
+  readonly otherProfileDirs?: readonly string[];
   readonly nowMs?: number;
 }
 
@@ -415,12 +414,30 @@ export function readClaudeStatusLineLimits(
           continue;
         }
 
+function hasClaudeSessionInProfile(profileDir: string, sessionId: string): boolean {
+  const projectsDir = path.join(profileDir, 'projects');
+  if (!fs.existsSync(projectsDir)) return false;
+  const filename = `${sessionId.toLowerCase()}.jsonl`;
+  try {
+    for (const folder of fs.readdirSync(projectsDir).slice(0, MAX_PROJECT_DIRS)) {
+      if (fs.existsSync(path.join(projectsDir, folder, filename))) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
         if (profile && profileHashes) {
           const decision = matchStatusRecordAttribution(parsed, profile, profileHashes, options.siblingProfileIds);
           if (decision === 'mismatched') continue;
           if (decision === 'legacy-untagged') {
             const sid = typeof parsed['sessionId'] === 'string' ? parsed['sessionId'].toLowerCase() : '';
             if (!sid || !sessionIds?.has(sid)) continue;
+            const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
+              hasClaudeSessionInProfile(otherDir, sid),
+            );
+            if (claimedElsewhere) continue;
           }
         }
 
@@ -531,47 +548,15 @@ export function collectClaudeUsage(
 
   if (stats.tokens.status === 'available' || stats.tokens.status === 'zero') {
     if (cacheIsStale) {
-      const canComputeExactDelta =
-        postCacheSessions.length <= MAX_EXACT_DELTA_FILES &&
-        postCacheSessions.every((s) => s.size <= MAX_EXACT_DELTA_FILE_BYTES);
-
-      if (canComputeExactDelta) {
-        let deltaIn = 0;
-        let deltaOut = 0;
-        let deltaCache = 0;
-        for (const s of postCacheSessions) {
-          const parsed = readSessionJsonlTokens(s.filePath, {
-            fullRead: true,
-            afterTimestampMs: cutoffMs,
-          });
-          deltaIn += parsed.inputTokens;
-          deltaOut += parsed.outputTokens;
-          deltaCache += parsed.cachedTokens;
-          if (!lastModel && parsed.model) lastModel = parsed.model;
-        }
-        const latestPostMtime = Math.floor(postCacheSessions[0]!.mtimeMs);
-        tokens = {
-          ...stats.tokens,
-          inputTokens: (stats.tokens.inputTokens ?? 0) + deltaIn,
-          outputTokens: (stats.tokens.outputTokens ?? 0) + deltaOut,
-          cachedInputTokens: (stats.tokens.cachedInputTokens ?? 0) + deltaCache,
-          totalTokens: (stats.tokens.totalTokens ?? 0) + deltaIn + deltaOut + deltaCache,
-          scope: 'account-cache',
-          sessionsSampled: postCacheSessions.length,
-          totalPostCacheSessions: postCacheSessions.length,
-          observedAt: latestPostMtime,
-        };
-        tokensObservedAt = latestPostMtime;
-      } else {
-        // Large backlog (>16 files or >512KB files): preserve exact cache total and mark stale/partial instead of folding an incomplete tail.
-        tokens = {
-          ...stats.tokens,
-          scope: 'account-cache',
-          totalPostCacheSessions: postCacheSessions.length,
-          isPartial: true,
-          isStale: true,
-        };
-      }
+      // stats-cache.json only exposes a calendar date (lastComputedDate), not a precise
+      // message cursor timestamp; keep cached totals exact and surface post-cache activity honestly.
+      tokens = {
+        ...stats.tokens,
+        scope: 'account-cache',
+        totalPostCacheSessions: postCacheSessions.length,
+        isPartial: true,
+        isStale: true,
+      };
       telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache-and-jsonl';
     } else {
       telemetryOrigin = limits.hasAnyRecord ? 'statusline-and-stats-cache' : 'stats-cache';

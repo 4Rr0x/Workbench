@@ -49,6 +49,7 @@ export interface AntigravityCollectionOptions {
   readonly statusDir?: string;
   readonly integrationsPath?: string;
   readonly siblingProfileIds?: ReadonlySet<string>;
+  readonly otherProfileDirs?: readonly string[];
   readonly nowMs?: number;
 }
 
@@ -214,8 +215,12 @@ export function readAgyStatusLineForProfile(
 
         const decision = matchStatusRecordAttribution(parsed, profile, hashes, options.siblingProfileIds);
         if (decision === 'mismatched') continue;
-        if (decision === 'legacy-untagged' && !hasAgyConversationInProfile(profile.profileDir, convId)) {
-          continue;
+        if (decision === 'legacy-untagged') {
+          if (!hasAgyConversationInProfile(profile.profileDir, convId)) continue;
+          const claimedElsewhere = (options.otherProfileDirs ?? []).some((otherDir) =>
+            hasAgyConversationInProfile(otherDir, convId),
+          );
+          if (claimedElsewhere) continue;
         }
 
         const recordAt = num(parsed['at']) ?? entry.mtimeMs;
