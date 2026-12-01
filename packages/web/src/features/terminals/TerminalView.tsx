@@ -6,6 +6,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Terminal } from '@xterm/xterm';
 import { TerminalOutput } from './terminal-output.js';
 import type { TerminalId } from '@anvilary/workbench-shared';
+import { matchesShortcutKey } from '@anvilary/workbench-shared/tab-shortcuts';
 import { readClipboard, writeClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
@@ -705,6 +706,16 @@ export function TerminalView({
 
       const isCtrl = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+      // Chrome-style tab shortcuts (Ctrl+W, Ctrl+T, Ctrl+Shift+T) must not leak ^W/^T into the PTY.
+      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+      const primaryTabMod = (event.ctrlKey && !event.metaKey) || (isMac && event.metaKey && !event.ctrlKey);
+      const altGr = event.altKey || Boolean(event.getModifierState?.('AltGraph'));
+      const isW = matchesShortcutKey(key, event.code, 'w', 'KeyW');
+      const isT = matchesShortcutKey(key, event.code, 't', 'KeyT');
+      if (primaryTabMod && !altGr && ((isW && !event.shiftKey) || isT)) {
+        return false;
+      }
+
       const consume = () => {
         event.preventDefault();
         event.stopPropagation();

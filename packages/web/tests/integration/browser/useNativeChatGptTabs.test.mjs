@@ -356,15 +356,27 @@ test('C-07: tab-shortcut and close-shortcut target focused .wb-pane-tabs strip',
     }
     res.setHeader('Content-Type', 'text/html');
     res.end(`<!doctype html><html><body>
-      <div class="wb-pane-header is-focused">
-        <div class="wb-pane-tabs" role="tablist">
-          <div class="wb-session-tab">
-            <button type="button" role="tab" id="t1" aria-selected="true">Tab 1</button>
-            <button type="button" data-close="true" id="close-t1">x</button>
+      <div class="agency-workspace-slot" hidden>
+        <div class="wb-pane-header is-focused">
+          <div class="wb-pane-tabs" role="tablist">
+            <div class="wb-session-tab">
+              <button type="button" role="tab" id="hidden-t1" aria-selected="true">Hidden 1</button>
+              <button type="button" data-close="true" id="close-hidden-t1">x</button>
+            </div>
           </div>
-          <div class="wb-session-tab">
-            <button type="button" role="tab" id="t2" aria-selected="false">Tab 2</button>
-            <button type="button" data-close="true" id="close-t2">x</button>
+        </div>
+      </div>
+      <div class="agency-workspace-slot">
+        <div class="wb-pane-header is-focused">
+          <div class="wb-pane-tabs" role="tablist">
+            <div class="wb-session-tab">
+              <button type="button" role="tab" id="t1" aria-selected="true">Tab 1</button>
+              <button type="button" data-close="true" id="close-t1">x</button>
+            </div>
+            <div class="wb-session-tab">
+              <button type="button" role="tab" id="t2" aria-selected="false">Tab 2</button>
+              <button type="button" data-close="true" id="close-t2">x</button>
+            </div>
           </div>
         </div>
       </div>
@@ -392,9 +404,13 @@ test('C-07: tab-shortcut and close-shortcut target focused .wb-pane-tabs strip',
       document.getElementById('t1').setAttribute('aria-selected', 'false');
       document.getElementById('t2').setAttribute('aria-selected', 'true');
     });
+    document.getElementById('close-hidden-t1').addEventListener('click', () => window.events.push('close-hidden-t1'));
     document.getElementById('close-t2').addEventListener('click', () => window.events.push('close-t2'));
 
     window.onBridgeState({ type: 'tab-shortcut', direction: 1 });
+    window.onBridgeState({ type: 'close-shortcut' });
+    // Even if all visible slots become hidden (e.g. WorkspaceDoneView), hidden slots are never closed.
+    document.querySelectorAll('.agency-workspace-slot').forEach((el) => el.setAttribute('hidden', ''));
     window.onBridgeState({ type: 'close-shortcut' });
   });
 

@@ -6,7 +6,11 @@
   "description": "Tipos del protocolo cliente-servidor de Agent Workbench",
   "exports": {
     ".": "./src/index.ts",
-    "./env": "./src/workbench-env.mjs"
+    "./env": "./src/workbench-env.mjs",
+    "./tab-shortcuts": {
+      "types": "./src/workspaces/tab-shortcuts.d.ts",
+      "default": "./src/workspaces/tab-shortcuts.mjs"
+    }
   },
   "scripts": {
     "test:unit": "tsx --test \"tests/unit/**/*.test.ts\"",

@@ -8,6 +8,7 @@ import {
   assignCreatedTab, swapPanes, countLeaves, createDefaultLayout, findPaneNode, getPaneNodes, moveTabBetweenPanes,
   normalizeWebTabTitle, reconcileLayout, restoreReopenedTabLayout, splitPane, closePane, updatePaneNode, updateSplitRatio, webTabProviderFor, MAX_LEAVES,
 } from '@anvilary/workbench-shared';
+import { createTabShortcutState, hasBlockingShortcutOverlay, type TabShortcutAction } from '@anvilary/workbench-shared/tab-shortcuts';
 import type { AgentConnection } from '../../connection/connection.js';
 import type { AppSettingsApi } from '../settings/useAppSettings.js';
 import { useBrowserSettings } from '../browser/useBrowserSettings.js';
@@ -901,24 +902,106 @@ export const WorkspaceView = memo(function WorkspaceView({
   const workspaceClosedTabs = closedTabs.filter((tab) => tab.workspaceId === workspace.id);
   const detachedSessions = detachedActiveSessions(sessions, workspace.id);
 
-  const reopenClosedRef = useRef(() => {});
-  reopenClosedRef.current = () => { void reopenClosedTab(); };
+  const shortcutActions = useRef({
+    addTerminal: () => {},
+    addBrowserTab: () => {},
+    reopenClosed: () => {},
+    closeActive: () => {},
+  });
+  shortcutActions.current = {
+    addTerminal: () => { void add('terminal', undefined, undefined, true); },
+    addBrowserTab: () => {
+      void createBrowserTab(undefined, {
+        url: browserSettings.searchEngine.homeUrl,
+        title: browserSettings.searchEngine.name,
+        provider: 'other',
+      });
+    },
+    reopenClosed: () => { void reopenClosedTab(); },
+    closeActive: () => {
+      const currentFocusedPane = findPaneNode(layoutRef.current.tree, layoutRef.current.focusedPaneId);
+      const currentTab = tabs.find((tab) => tab.id === currentFocusedPane?.selectedTabId);
+      if (!currentTab) return;
+      if (currentTab.kind === 'editor' && (unsavedTabIds.has(currentTab.id) || editorDraftStore.isDirty(currentTab.id))) {
+        setClosing(currentTab);
+      } else {
+        void close(currentTab);
+      }
+    },
+  };
 
   useEffect(() => {
     if (!activeWorkspace) return;
+    const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+    const tabShortcuts = createTabShortcutState({ isMac });
+    const dispatchTabShortcut = (action: TabShortcutAction | null) => {
+      if (action === 'new-tab-shortcut') shortcutActions.current.addTerminal();
+      else if (action === 'new-browser-tab-shortcut') shortcutActions.current.addBrowserTab();
+      else if (action === 'reopen-tab-shortcut') shortcutActions.current.reopenClosed();
+      else if (action === 'close-shortcut') shortcutActions.current.closeActive();
+    };
+    const toShortcutInput = (type: 'keyDown' | 'keyUp', event: KeyboardEvent) => ({
+      type,
+      key: event.key,
+      code: event.code,
+      control: event.ctrlKey,
+      meta: event.metaKey,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      altGraph: Boolean(event.getModifierState?.('AltGraph')),
+      repeat: event.repeat,
+    });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || event.altKey) return;
-      if (document.querySelector('[role="dialog"], [role="menu"], .wb-tab-name-input')) return;
-      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-      const primary = (event.ctrlKey && !event.metaKey) || (isMac && event.metaKey && !event.ctrlKey);
-      if (primary && event.shiftKey && event.key.toLowerCase() === 't') {
-        event.preventDefault();
-        event.stopPropagation();
-        reopenClosedRef.current();
+      if (hasBlockingShortcutOverlay()) {
+        tabShortcuts.reset();
+        return;
+      }
+      const result = tabShortcuts.handleEvent(toShortcutInput('keyDown', event));
+      if (!result.matched) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchTabShortcut(result.action);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (hasBlockingShortcutOverlay()) {
+        tabShortcuts.reset();
+        return;
+      }
+      const result = tabShortcuts.handleEvent(toShortcutInput('keyUp', event));
+      if (result.action) {
+        dispatchTabShortcut(result.action);
       }
     };
+    const resetChord = () => tabShortcuts.reset();
+    const onVisibilityChange = () => {
+      if (document.hidden) tabShortcuts.reset();
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', resetChord);
+    window.addEventListener('pointerdown', resetChord, true);
+    window.addEventListener('focusin', resetChord, true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const offBridge = window.workbench?.subscribe((state) => {
+      if (state.type === 'reset-tab-shortcuts') {
+        tabShortcuts.reset();
+        return;
+      }
+      if (hasBlockingShortcutOverlay()) return;
+      if (state.type === 'new-tab-shortcut') shortcutActions.current.addTerminal();
+      else if (state.type === 'new-browser-tab-shortcut') shortcutActions.current.addBrowserTab();
+      else if (state.type === 'reopen-tab-shortcut') shortcutActions.current.reopenClosed();
+    });
+    return () => {
+      tabShortcuts.reset();
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', resetChord);
+      window.removeEventListener('pointerdown', resetChord, true);
+      window.removeEventListener('focusin', resetChord, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      offBridge?.();
+    };
   }, [activeWorkspace]);
 
   const leafCount = countLeaves(layout.tree);

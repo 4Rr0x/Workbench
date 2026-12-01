@@ -387,8 +387,11 @@ test('Chrome-style reversible tab closure: immediate close, Ctrl+W/Ctrl+T/Ctrl+S
   await page.getByRole('tab', { name: /Shell A/ }).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.agency-modal-backdrop').count(), 0);
 
-  // 3. Close Shell B immediately without confirmation dialog
-  await page.getByRole('button', { name: 'Close Shell B', exact: true }).click();
+  // 3. Focus terminal inside Shell B and press Ctrl+W -> closes immediately without sending ^W (\x17) to PTY
+  await page.getByRole('tab', { name: /Shell B/ }).click();
+  await page.waitForFunction(() => window.terminals?.length === 2);
+  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.keyboard.press('Control+w');
   await page.getByRole('tab', { name: /Shell B/ }).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.agency-modal-backdrop').count(), 0);
 
@@ -413,9 +416,31 @@ test('Chrome-style reversible tab closure: immediate close, Ctrl+W/Ctrl+T/Ctrl+S
   assert.equal(restoredNames[1].includes('Shell B'), true, 'Expected Shell B second, got: ' + JSON.stringify(restoredNames));
   assert.equal(restoredNames[2].includes('Exited C'), true, 'Expected Exited C third, got: ' + JSON.stringify(restoredNames));
 
-  // 6. Dirty editor tab still triggers unsaved confirmation
+  // 6. Inline rename blocks Ctrl+W / Ctrl+T / Ctrl+Shift+T
+  await page.getByRole('tab', { name: /Shell A/ }).press('F2');
+  await page.locator('.wb-tab-name-input').waitFor();
+  const countBeforeRenameShortcut = await page.evaluate(() => window.sent.length);
+  await page.keyboard.press('Control+t');
+  await page.keyboard.press('Control+w');
+  await page.waitForTimeout(80);
+  const countAfterRenameShortcut = await page.evaluate(() => window.sent.length);
+  assert.equal(countAfterRenameShortcut, countBeforeRenameShortcut);
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-tab-name-input').waitFor({ state: 'detached' });
+
+  // 7. Ctrl+T creates a new terminal tab cleanly
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14'))),
+    false,
+    'Ctrl+W/Ctrl+T/Ctrl+Shift+T must never leak ^W/^T into terminal input',
+  );
+
+  // 8. Dirty editor tab still triggers unsaved confirmation
   await page.evaluate(() => window.markEditorDirty());
-  await page.getByRole('button', { name: 'Close dirty.ts', exact: true }).click();
+  await page.getByRole('tab', { name: /dirty\.ts/ }).click();
+  await page.keyboard.press('Control+w');
   await page.waitForSelector('.agency-modal-backdrop');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.waitForSelector('.agency-modal-backdrop', { state: 'detached' });
@@ -432,6 +457,23 @@ test('Chrome-style reversible tab closure: immediate close, Ctrl+W/Ctrl+T/Ctrl+S
   await page.waitForFunction(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate' && m.tabId === '66666666-6666-4666-8666-666666666666'));
   await page.keyboard.press('Escape');
 
+  // 11. Open [role="menu"] blocks Ctrl+W / Ctrl+T / Ctrl+Shift+T, and AltGr combos do not trigger shortcuts
+  await page.getByRole('button', { name: 'Pane actions' }).click();
+  await page.locator('[role="menu"]').waitFor();
+  const sentBeforeMenu = await page.evaluate(() => window.sent.length);
+  await page.keyboard.press('Control+t');
+  await page.keyboard.press('Control+w');
+  await page.waitForTimeout(60);
+  assert.equal(await page.evaluate(() => window.sent.length), sentBeforeMenu, 'open menu must block tab shortcuts');
+  await page.keyboard.press('Escape');
+  await page.locator('[role="menu"]').waitFor({ state: 'detached' });
+
+  // Simulate Control+Alt (AltGr) keypress — must not dispatch tab close or new tab
+  const sentBeforeAltGr = await page.evaluate(() => window.sent.length);
+  await page.keyboard.press('Control+Alt+w');
+  await page.keyboard.press('Control+Alt+t');
+  await page.waitForTimeout(60);
+  assert.equal(await page.evaluate(() => window.sent.length), sentBeforeAltGr, 'AltGr combinations must not trigger tab shortcuts');
 
   assert.deepEqual(errors, []);
 });
@@ -487,31 +529,109 @@ test('Rapid consecutive Ctrl+Shift+T / Ctrl+T, focus contexts (terminal, editor,
   // Enable realistic async WebSocket latency so consecutive presses overlap in-flight RPCs
   await page.evaluate(() => { window.requestDelayMs = 45; });
 
-  // Close 4 tabs (Shell A, Shell B, Exited C, dirty.ts) sequentially
-  for (const name of ['Close Shell A', 'Close Shell B', 'Close Exited C', 'Close dirty.ts']) {
+  // 1. Rapid consecutive Ctrl+T x2 -> must open BOTH New Shell 11 and New Shell 12 (never drop)
+  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.keyboard.press('Control+t');
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
+  await page.getByRole('tab', { name: /New Shell 12/ }).waitFor();
+
+  // 2. Ctrl+T from editor tab focus
+  await page.getByRole('tab', { name: /dirty\.ts/ }).click();
+  await page.getByRole('tab', { name: /dirty\.ts/ }).focus();
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 13/ }).waitFor();
+
+  // 3. Ctrl+T from tab bar button focus
+  await page.getByRole('tab', { name: /Shell A/ }).focus();
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 14/ }).waitFor();
+
+  // 4. Close 5 tabs (Shell A, Shell B, Exited C, dirty.ts, New Shell 11) sequentially
+  for (const name of ['Close Shell A', 'Close Shell B', 'Close Exited C', 'Close dirty.ts', 'Close New Shell 11']) {
     await page.getByRole('button', { name, exact: true }).click();
   }
-  await page.waitForFunction(() => window.getClosedHistoryCount() === 4);
+  await page.waitForFunction(() => window.getClosedHistoryCount() === 5);
 
-  // Failed reopen preserves history, then retry succeeds
+  // 5. Failed reopen preserves history, then retry succeeds
   await page.evaluate(() => { window.failNextReopen = true; });
   await page.keyboard.press('Control+Shift+T');
   await page.locator('[role="alert"]').waitFor();
-  assert.equal(await page.evaluate(() => window.getClosedHistoryCount()), 4, 'failed reopen must preserve closed tab history');
+  assert.equal(await page.evaluate(() => window.getClosedHistoryCount()), 5, 'failed reopen must preserve closed tab history');
 
-  // Fire 4 rapid consecutive Ctrl+Shift+T presses WITHOUT awaiting between presses
+  // 6. Fire 5 rapid consecutive Ctrl+Shift+T presses WITHOUT awaiting between presses
   await page.evaluate(() => { window.reopenedIds = []; });
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     await page.keyboard.press('Control+Shift+T');
   }
+  await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
   await page.getByRole('tab', { name: /dirty\.ts/ }).waitFor();
   await page.getByRole('tab', { name: /Exited C/ }).waitFor();
   await page.getByRole('tab', { name: /Shell B/ }).waitFor();
   await page.getByRole('tab', { name: /Shell A/ }).waitFor();
-  assert.equal(await page.evaluate(() => window.getClosedHistoryCount()), 0, 'all 4 closed tabs must be restored');
+  assert.equal(await page.evaluate(() => window.getClosedHistoryCount()), 0, 'all 5 closed tabs must be restored');
 
+  // Assert exact LIFO order of reopen requests (reverse of Close Shell A, B, Exited C, dirty.ts, New Shell 11)
   const reopenedOrder = await page.evaluate(() => window.reopenedIds);
-  assert.deepEqual(reopenedOrder, [TAB_EDITOR, TAB_EXITED, TAB_B, TAB_A], 'must issue 4 sequential reopens in LIFO order');
+  assert.equal(reopenedOrder.length, 5, 'must issue 5 sequential reopens');
+  assert.equal(reopenedOrder[1], TAB_EDITOR);
+  assert.equal(reopenedOrder[2], TAB_EXITED);
+  assert.equal(reopenedOrder[3], TAB_B);
+  assert.equal(reopenedOrder[4], TAB_A);
+
+  // 7. Close ALL remaining open tabs -> empty workspace (<EmptyPaneChooser>) -> Ctrl+T opens New Shell 15
+  await page.evaluate(() => { window.requestDelayMs = 0; });
+  for (;;) {
+    const count = await page.locator('.wb-pane-tabs [data-close]').count();
+    if (count === 0) break;
+    await page.locator('.wb-pane-tabs [data-close]').first().click();
+    await page.waitForTimeout(20);
+  }
+  await page.locator('.wb-empty-pane-chooser').waitFor();
+  await page.locator('.wb-empty-pane-chooser').focus().catch(() => {});
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 15/ }).waitFor();
+
+  // 8. Ctrl+T+W from terminal focus -> opens 1 browser tab, 0 new terminals, no PTY leak
+  await page.locator('.xterm-helper-textarea').last().focus();
+  const termsBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
+  await page.keyboard.down('Control');
+  await page.keyboard.down('t');
+  await page.keyboard.down('w');
+  await page.keyboard.up('w');
+  await page.keyboard.up('t');
+  await page.keyboard.up('Control');
+  await page.getByRole('tab', { name: /DuckDuckGo 16/ }).waitFor();
+  await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore, 'Ctrl+T+W must not create a terminal');
+  assert.equal(
+    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14'))),
+    false,
+    'Ctrl+T+W must not leak control bytes into terminal input',
+  );
+
+  // 9. Ctrl+T+W from tab bar focus (releasing Control BEFORE T and W), then empty workspace Ctrl+T+W
+  await page.getByRole('tab', { name: /New Shell 15/ }).focus();
+  await page.keyboard.down('Control');
+  await page.keyboard.down('t');
+  await page.keyboard.down('w');
+  await page.keyboard.up('Control');
+  await page.keyboard.up('t');
+  await page.keyboard.up('w');
+  await page.getByRole('tab', { name: /DuckDuckGo 17/ }).waitFor();
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
+
+  // 10. Focus switch mid-chord cancels Ctrl+T cleanly (no unintended terminal or close)
+  await page.getByRole('tab', { name: /New Shell 15/ }).click();
+  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.keyboard.down('Control');
+  await page.keyboard.down('t');
+  await page.getByRole('tab', { name: /DuckDuckGo 16/ }).focus();
+  await page.keyboard.up('t');
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
 
   assert.deepEqual(errors, []);
 });
+

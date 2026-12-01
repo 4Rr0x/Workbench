@@ -50,10 +50,12 @@ export function wireShellWindowEvents({ win, send, backend, controller, performa
     try { if (new URL(url).origin !== backend.current().origin) event.preventDefault(); } catch { event.preventDefault(); }
   });
   win.webContents.on('did-start-loading', () => {
+    desktopShortcut.reset?.();
     controller.resetForShellReload();
     performance.reset();
   });
   win.webContents.on('render-process-gone', () => {
+    desktopShortcut.reset?.();
     controller.resetForShellReload();
     performance.reset();
     controller.destroyAllPopups();
@@ -63,6 +65,10 @@ export function wireShellWindowEvents({ win, send, backend, controller, performa
   for (const event of ['minimize', 'restore', 'hide', 'show', 'enter-full-screen', 'leave-full-screen']) {
     win.on(event, controller.invalidate);
   }
+  win.on('blur', () => desktopShortcut.reset?.());
+  win.webContents.on('blur', () => desktopShortcut.reset?.());
   win.on('resize', () => send({ type: 'layout-needed' }));
-  win.webContents.on('before-input-event', desktopShortcut);
+  win.webContents.on('before-input-event', (event, input) => {
+    desktopShortcut(event, input, { source: 'window', sourceId: win.webContents.id });
+  });
 }

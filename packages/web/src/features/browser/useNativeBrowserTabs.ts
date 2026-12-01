@@ -7,6 +7,7 @@ import {
   type BrowserProfile,
   type WebTab,
 } from '@anvilary/workbench-shared';
+import { hasBlockingShortcutOverlay } from '@anvilary/workbench-shared/tab-shortcuts';
 import type { useWorkbenchStore } from '../workspaces/useWorkbenchStore.js';
 import { nativeWebProvider, nativeWorkspaceUrl } from './NativeBrowserView.js';
 
@@ -63,11 +64,12 @@ export function useNativeBrowserTabs(
 
   useEffect(() => window.workbench?.subscribe(state => {
     if (state.type === 'tab-shortcut' || state.type === 'close-shortcut') {
-      if (document.querySelector('[role="dialog"], [role="menu"], .wb-tab-name-input')) return;
-      const focusedButtons = [...document.querySelectorAll<HTMLButtonElement>('.wb-pane-header.is-focused .wb-pane-tabs [role="tab"]:not(:disabled)')];
+      if (hasBlockingShortcutOverlay()) return;
+      const isVisible = (el: HTMLButtonElement) => !el.closest('[hidden]');
+      const focusedButtons = [...document.querySelectorAll<HTMLButtonElement>('.wb-pane-header.is-focused .wb-pane-tabs [role="tab"]:not(:disabled)')].filter(isVisible);
       const buttons = focusedButtons.length > 0
         ? focusedButtons
-        : [...document.querySelectorAll<HTMLButtonElement>('.wb-pane-tabs [role="tab"]:not(:disabled)')];
+        : [...document.querySelectorAll<HTMLButtonElement>('.wb-pane-tabs [role="tab"]:not(:disabled)')].filter(isVisible);
       const index = buttons.findIndex(button => button.getAttribute('aria-selected') === 'true');
       if (index < 0) return;
       if (state.type === 'close-shortcut') buttons[index]?.parentElement?.querySelector<HTMLButtonElement>('button[data-close]')?.click();
