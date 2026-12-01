@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgencyCliProfile, MawActivityState, SplitDirection, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
+import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, SplitDirection, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { countLeaves, getPaneNodes, MAX_LEAVES, type LayoutPaneNode, type LayoutNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { createPortal } from 'react-dom';
 import { useDroppable, useDragOperation } from '@dnd-kit/react';
@@ -53,6 +53,11 @@ interface Props {
   getTabActivity?: (workspaceId: import('@anvilary/workbench-shared').WorkspaceId, tabId: string) => MawActivityState;
   onSelectTab: (paneId: string, tabId: string) => void;
   onCloseTab: (tab: WorkspaceTab) => void;
+  onTerminateTab?: (tab: WorkspaceTab) => void;
+  closedTabs?: readonly RecentlyClosedTab[];
+  detachedSessions?: readonly AgencyRuntimeSession[];
+  onReopenTab?: (tabId?: string) => void;
+  onTerminateDetachedSession?: (tabId: string) => void;
   onSplit: (targetPaneId: string, direction: SplitDirection, tabIdToMove?: string) => void;
   onClosePane: (paneId: string, closeAllTabs?: boolean) => void | Promise<void>;
   onToggleMaximize: (paneId: string) => void;
@@ -234,6 +239,11 @@ function PaneLeaf(props: Props & {
         getTabActivity={getTabActivity}
         onSelectTab={(tabId) => onSelectTab(node.id, tabId)}
         onCloseTab={onCloseTab}
+        onTerminateTab={props.onTerminateTab}
+        closedTabs={props.closedTabs}
+        detachedSessions={props.detachedSessions}
+        onReopenTab={props.onReopenTab}
+        onTerminateDetachedSession={props.onTerminateDetachedSession}
         onSplitRight={() => onSplit(node.id, 'row')}
         onSplitDown={() => onSplit(node.id, 'column')}
         onSplitPane={(targetPaneId, dir, tabId) => onSplit(targetPaneId, dir, tabId)}

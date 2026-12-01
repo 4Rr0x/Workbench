@@ -22,14 +22,16 @@ export interface SessionEventDeps {
     | 'agencyActivityManager'
     | 'agencyNotificationStore'
     | 'tabReady'
-  >;
+  > & {
+    tabCoordinator?: Pick<WorkbenchServices['tabCoordinator'], 'snapshot'>;
+  };
   hub: Pick<SocketHub, 'broadcast'>;
   history: Pick<TerminalHistoryAccess, 'refreshHistoryBindings'>;
 }
 
 /** Subscribe to session, notification and tab activity events. Returns the function that removes them. */
 export function wireSessionEvents(deps: SessionEventDeps): () => void {
-  const { registry, agencyRuntime, agencyWorkspaceStore, agencyActivityManager, agencyNotificationStore, tabReady } =
+  const { registry, agencyRuntime, agencyWorkspaceStore, agencyActivityManager, agencyNotificationStore, tabReady, tabCoordinator } =
     deps.services;
   const { broadcast } = deps.hub;
   const { refreshHistoryBindings } = deps.history;
@@ -44,7 +46,7 @@ export function wireSessionEvents(deps: SessionEventDeps): () => void {
   };
 
   const syncShellTerminal = (session: any) => {
-    if (session.kind === 'terminal' && session.terminalId && session.tab && ['starting', 'running'].includes(session.lifecycle)) {
+    if (session.kind === 'terminal' && session.terminalId && session.tab?.current && !session.tab.closedAt && ['starting', 'running'].includes(session.lifecycle)) {
       if (!attachedShellTerminals.has(session.terminalId)) {
         attachedShellTerminals.add(session.terminalId);
         agencyActivityManager.getOrCreateShellParser(session.workspaceId, session.tab.id, {
@@ -68,13 +70,16 @@ export function wireSessionEvents(deps: SessionEventDeps): () => void {
   const onAgencySessionChanged = (session: any): void => {
     refreshHistoryBindings();
     broadcast({ type: 'agency.session.changed', sessionId: session.id, session });
+    if (session?.tab?.closedAt) tabCoordinator?.snapshot();
     void tabReady.then(async () => {
       const current = agencyRuntime.get(session.id);
       if (!current?.tab?.current) return;
-      if (current.tab.closedAt) await agencyActivityManager.closeTab(current.workspaceId, current.tab.id);
-      else {
+      if (current.tab.closedAt) {
+        await agencyActivityManager.closeTab(current.workspaceId, current.tab.id);
+        syncShellTerminal(current);
+      } else {
         await agencyActivityManager.ensureTab({ workspaceId: current.workspaceId, tabId: current.tab.id,
-          sessionId: current.id, source: current.kind === 'agent' ? 'cli' : 'shell' });
+          sessionId: current.id, source: current.kind === 'agent' ? 'cli' : 'shell', allowReopen: true });
         syncShellTerminal(current);
       }
     }).catch(error => console.error('[agency] activity registration failed:', String(error)));

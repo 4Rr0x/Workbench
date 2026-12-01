@@ -33,6 +33,7 @@ import {
 import {
   type LayoutClientMessage,
   type LayoutServerMessage,
+  type WorkspacePaneLayout,
   isWorkspacePaneLayout,
 } from '../workspaces/split-layout.js';
 
@@ -135,6 +136,8 @@ export interface AgencyCliProfile {
   configurationMessage: string | null;
 }
 
+export const DEFAULT_CLOSED_TAB_HISTORY_LIMIT = 20 as const;
+
 export interface AgencyTab {
   terminalNumber?: number;
   id: string;
@@ -143,6 +146,9 @@ export interface AgencyTab {
   selected: boolean;
   closedAt: IsoTimestamp | null;
   current: boolean;
+  closedSeq?: number | null;
+  closedPaneId?: string | null;
+  closedPaneIndex?: number | null;
 }
 
 export function isAgencyTab(value: unknown): value is AgencyTab {
@@ -151,7 +157,31 @@ export function isAgencyTab(value: unknown): value is AgencyTab {
   return (tab.terminalNumber === undefined || (Number.isSafeInteger(tab.terminalNumber) && (tab.terminalNumber as number) > 0)) && typeof tab.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(tab.id) &&
     (tab.name === null || (typeof tab.name === 'string' && tab.name.length <= 120)) &&
     Number.isSafeInteger(tab.order) && (tab.order as number) >= 0 && typeof tab.selected === 'boolean' &&
-    typeof tab.current === 'boolean' && (tab.closedAt === null || (typeof tab.closedAt === 'string' && Number.isFinite(Date.parse(tab.closedAt))));
+    typeof tab.current === 'boolean' && (tab.closedAt === null || (typeof tab.closedAt === 'string' && Number.isFinite(Date.parse(tab.closedAt)))) &&
+    (tab.closedSeq === undefined || tab.closedSeq === null || (Number.isSafeInteger(tab.closedSeq) && (tab.closedSeq as number) >= 1)) &&
+    (tab.closedPaneId === undefined || tab.closedPaneId === null || (typeof tab.closedPaneId === 'string' && tab.closedPaneId.length >= 1 && tab.closedPaneId.length <= 128)) &&
+    (tab.closedPaneIndex === undefined || tab.closedPaneIndex === null || (Number.isSafeInteger(tab.closedPaneIndex) && (tab.closedPaneIndex as number) >= 0));
+}
+
+export interface RecentlyClosedTab {
+  tabId: string;
+  workspaceId: WorkspaceId;
+  kind: 'terminal' | 'agent' | 'web' | 'editor';
+  title: string | null;
+  terminalNumber?: number;
+  order: number;
+  paneId: string | null;
+  paneIndex: number | null;
+  closedAt: IsoTimestamp;
+  closedSeq: number;
+  sessionId?: RuntimeSessionId;
+  terminalId?: string | null;
+  lifecycle?: SessionLifecycle;
+  profileId?: CliProfileId | null;
+  cwd?: string;
+  url?: string;
+  provider?: string;
+  filePath?: string;
 }
 
 export interface AgencySessionBase {
@@ -264,7 +294,9 @@ export type AgencyClientMessage =
       cols: number;
       rows: number;
     })
-  | (AgencyClientRequest<'agency.tab.action'> & { workspaceId: WorkspaceId; tabId: string; action: 'select' | 'close' | 'resume' })
+  | (AgencyClientRequest<'agency.tab.action'> & { workspaceId: WorkspaceId; tabId: string; action: 'select' | 'close' | 'resume' | 'terminate' })
+  | (AgencyClientRequest<'agency.tab.reopen'> & { workspaceId: WorkspaceId; tabId?: string; targetPaneId?: string })
+  | (AgencyClientRequest<'agency.closedTabs.list'> & { workspaceId?: WorkspaceId })
   | (AgencyClientRequest<'agency.tab.rename'> & { workspaceId: WorkspaceId; tabId: string; name: string })
   | (AgencyClientRequest<'agency.tabs.order'> & { workspaceId: WorkspaceId; tabIds: readonly string[] })
   | (AgencyClientRequest<'agency.session.selection.set'> & {
@@ -314,6 +346,17 @@ export type AgencyServerMessage =
   | { type: 'agency.sessions.history'; requestId: RequestId; sessions: readonly AgencyRuntimeSession[]; total: number; offset: number }
   | { type: 'agency.session.created'; requestId: RequestId; session: AgencyRuntimeSession }
   | { type: 'agency.session.selection'; requestId: RequestId; session: AgencyAgentSession }
+  | {
+      type: 'agency.tab.reopened';
+      requestId: RequestId;
+      workspaceId: WorkspaceId;
+      tabId: string | null;
+      kind?: 'terminal' | 'agent' | 'web' | 'editor';
+      paneId?: string | null;
+      paneIndex?: number | null;
+      layout?: WorkspacePaneLayout;
+    }
+  | { type: 'agency.closedTabs.snapshot'; requestId: RequestId; tabs: readonly RecentlyClosedTab[]; workspaceId?: WorkspaceId }
   | { type: 'agency.error'; requestId: RequestId; code: AgencyErrorCode; message: string; workspaceId?: WorkspaceId; tabId?: string }
   /** Broadcasts are emitted to every authorized connected browser, not only the caller. */
   | { type: 'agency.project.changed'; change: 'created' | 'updated' | 'archived' | 'unarchived' | 'deleted' | 'reordered'; projectId: ProjectId; project?: AgencyProject; projects?: readonly AgencyProject[] }
@@ -607,8 +650,29 @@ export function parseAgencyClientMessage(raw: unknown): AgencyClientMessage | nu
       };
     }
     case 'agency.tab.action': {
-      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'action']) || !isValidId(raw.workspaceId) || !isValidId(raw.tabId) || !['select', 'close', 'resume'].includes(raw.action as string)) return null;
-      return { type: 'agency.tab.action', requestId, workspaceId: raw.workspaceId as WorkspaceId, tabId: raw.tabId as string, action: raw.action as 'select' | 'close' | 'resume' };
+      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'action']) || !isValidId(raw.workspaceId) || !isValidId(raw.tabId) || !['select', 'close', 'resume', 'terminate'].includes(raw.action as string)) return null;
+      return { type: 'agency.tab.action', requestId, workspaceId: raw.workspaceId as WorkspaceId, tabId: raw.tabId as string, action: raw.action as 'select' | 'close' | 'resume' | 'terminate' };
+    }
+    case 'agency.tab.reopen': {
+      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'targetPaneId']) || !isValidId(raw['workspaceId'])) return null;
+      if (raw['tabId'] !== undefined && !isValidId(raw['tabId'])) return null;
+      if (raw['targetPaneId'] !== undefined && !isValidPaneId(raw['targetPaneId'])) return null;
+      return {
+        type: 'agency.tab.reopen',
+        requestId,
+        workspaceId: raw['workspaceId'] as WorkspaceId,
+        ...(raw['tabId'] !== undefined ? { tabId: raw['tabId'] as string } : {}),
+        ...(raw['targetPaneId'] !== undefined ? { targetPaneId: raw['targetPaneId'] as string } : {}),
+      };
+    }
+    case 'agency.closedTabs.list': {
+      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId'])) return null;
+      if (raw['workspaceId'] !== undefined && !isValidId(raw['workspaceId'])) return null;
+      return {
+        type: 'agency.closedTabs.list',
+        requestId,
+        ...(raw['workspaceId'] !== undefined ? { workspaceId: raw['workspaceId'] as WorkspaceId } : {}),
+      };
     }
     case 'agency.tab.rename': {
       if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'name']) || !isValidId(raw.workspaceId) || !isValidId(raw.tabId) || !validateWebTabTitle(raw.name)) return null;
@@ -764,6 +828,28 @@ function isAgencyRuntimeSession(value: unknown): value is AgencyRuntimeSession {
   return false;
 }
 
+function isRecentlyClosedTab(value: unknown): value is RecentlyClosedTab {
+  if (!isRecord(value)) return false;
+  if (!isValidId(value['tabId']) || !isValidId(value['workspaceId'])) return false;
+  if (!['terminal', 'agent', 'web', 'editor'].includes(value['kind'] as string)) return false;
+  if (value['title'] !== null && typeof value['title'] !== 'string') return false;
+  if (value['terminalNumber'] !== undefined && (!Number.isSafeInteger(value['terminalNumber']) || (value['terminalNumber'] as number) <= 0)) return false;
+  if (!Number.isSafeInteger(value['order']) || (value['order'] as number) < 0) return false;
+  if (value['paneId'] !== null && !isValidPaneId(value['paneId'])) return false;
+  if (value['paneIndex'] !== null && (!Number.isSafeInteger(value['paneIndex']) || (value['paneIndex'] as number) < 0)) return false;
+  if (!isValidIsoTimestamp(value['closedAt'])) return false;
+  if (!Number.isSafeInteger(value['closedSeq']) || (value['closedSeq'] as number) < 1) return false;
+  if (value['sessionId'] !== undefined && !isValidId(value['sessionId'])) return false;
+  if (value['terminalId'] !== undefined && value['terminalId'] !== null && typeof value['terminalId'] !== 'string') return false;
+  if (value['lifecycle'] !== undefined && !['starting', 'running', 'stopping', 'exited', 'failed'].includes(value['lifecycle'] as string)) return false;
+  if (value['profileId'] !== undefined && value['profileId'] !== null && typeof value['profileId'] !== 'string') return false;
+  if (value['cwd'] !== undefined && typeof value['cwd'] !== 'string') return false;
+  if (value['url'] !== undefined && typeof value['url'] !== 'string') return false;
+  if (value['provider'] !== undefined && typeof value['provider'] !== 'string') return false;
+  if (value['filePath'] !== undefined && typeof value['filePath'] !== 'string') return false;
+  return true;
+}
+
 const ERROR_CODES = new Set<AgencyErrorCode>([
   'invalid-request', 'not-found', 'conflict', 'invalid-directory',
   'profile-unavailable', 'unsupported-capability', 'session-unavailable',
@@ -872,6 +958,34 @@ export function parseAgencyServerMessage(raw: unknown): AgencyServerMessage | nu
     case 'agency.session.selection': {
       if (typeof raw['requestId'] !== 'string' || !isAgencyRuntimeSession(raw['session']) || raw['session'].kind !== 'agent') return null;
       return { type: 'agency.session.selection', requestId: raw['requestId'], session: raw['session'] as AgencyAgentSession };
+    }
+    case 'agency.tab.reopened': {
+      if (typeof raw['requestId'] !== 'string' || !isValidId(raw['workspaceId'])) return null;
+      if (raw['tabId'] !== null && !isValidId(raw['tabId'])) return null;
+      if (raw['kind'] !== undefined && !['terminal', 'agent', 'web', 'editor'].includes(raw['kind'] as string)) return null;
+      if (raw['paneId'] !== undefined && raw['paneId'] !== null && !isValidPaneId(raw['paneId'])) return null;
+      if (raw['paneIndex'] !== undefined && raw['paneIndex'] !== null && (!Number.isSafeInteger(raw['paneIndex']) || (raw['paneIndex'] as number) < 0)) return null;
+      if (raw['layout'] !== undefined && !isWorkspacePaneLayout(raw['layout'])) return null;
+      return {
+        type: 'agency.tab.reopened',
+        requestId: raw['requestId'],
+        workspaceId: raw['workspaceId'] as WorkspaceId,
+        tabId: raw['tabId'] as string | null,
+        ...(raw['kind'] !== undefined ? { kind: raw['kind'] as 'terminal' | 'agent' | 'web' | 'editor' } : {}),
+        ...(raw['paneId'] !== undefined ? { paneId: raw['paneId'] as string | null } : {}),
+        ...(raw['paneIndex'] !== undefined ? { paneIndex: raw['paneIndex'] as number | null } : {}),
+        ...(raw['layout'] !== undefined ? { layout: raw['layout'] } : {}),
+      };
+    }
+    case 'agency.closedTabs.snapshot': {
+      if (typeof raw['requestId'] !== 'string' || !Array.isArray(raw['tabs']) || !raw['tabs'].every(isRecentlyClosedTab)) return null;
+      if (raw['workspaceId'] !== undefined && !isValidId(raw['workspaceId'])) return null;
+      return {
+        type: 'agency.closedTabs.snapshot',
+        requestId: raw['requestId'],
+        tabs: raw['tabs'],
+        ...(raw['workspaceId'] !== undefined ? { workspaceId: raw['workspaceId'] as WorkspaceId } : {}),
+      };
     }
     case 'agency.error': {
       if (typeof raw['requestId'] !== 'string' || !ERROR_CODES.has(raw['code'] as AgencyErrorCode) || typeof raw['message'] !== 'string') return null;

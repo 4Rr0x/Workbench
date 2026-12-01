@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgencyCliProfile, MawActivityState, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
+import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 import { PaneMenu } from './PaneMenu.js';
@@ -38,6 +38,11 @@ interface Props {
   getTabActivity?: (workspaceId: WorkspaceId, tabId: string) => MawActivityState;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tab: WorkspaceTab) => void;
+  onTerminateTab?: (tab: WorkspaceTab) => void;
+  closedTabs?: readonly RecentlyClosedTab[];
+  detachedSessions?: readonly AgencyRuntimeSession[];
+  onReopenTab?: (tabId?: string) => void;
+  onTerminateDetachedSession?: (tabId: string) => void;
   onSplitRight: () => void;
   onSplitDown: () => void;
   onToggleMaximize: () => void;
@@ -87,6 +92,11 @@ export function PaneHeader({
   getTabActivity,
   onSelectTab,
   onCloseTab,
+  onTerminateTab,
+  closedTabs = [],
+  detachedSessions = [],
+  onReopenTab,
+  onTerminateDetachedSession,
   onSplitRight,
   onSplitDown,
   onToggleMaximize,
@@ -134,10 +144,39 @@ export function PaneHeader({
 
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [closedMenuOpen, setClosedMenuOpen] = useState(false);
+  const [contextMenuTab, setContextMenuTab] = useState<WorkspaceTab | null>(null);
   const [paneActionsOpen, setPaneActionsOpen] = useState(false);
   const [renameWidth, setRenameWidth] = useState<number | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  const closedButton = useRef<HTMLButtonElement>(null);
+  const tabContextAnchor = useRef<HTMLButtonElement>(null);
   const paneActionBtn = useRef<HTMLButtonElement>(null);
+
+  const closedIds = new Set(closedTabs.map((item) => item.tabId));
+  const orphanedDetached = detachedSessions.filter((s) => s.tab?.id && !closedIds.has(s.tab.id));
+  const hasDetachedRunning = detachedSessions.length > 0;
+  const isSelectedLiveNative =
+    selectedTab?.kind === 'native' && ['starting', 'running', 'stopping'].includes(selectedTab.session.lifecycle);
+
+  function formatClosedEntryTitle(entry: RecentlyClosedTab): string {
+    if (entry.title) return entry.title;
+    if (entry.kind === 'terminal') {
+      return t('agency.tabs.terminalNamed', { number: entry.terminalNumber ?? 1 });
+    }
+    if (entry.kind === 'agent' && entry.profileId) {
+      return profiles.find((p) => p.id === entry.profileId)?.label ?? entry.profileId;
+    }
+    return entry.tabId;
+  }
+
+  function formatSessionTitle(s: AgencyRuntimeSession): string {
+    if (s.tab?.name) return s.tab.name;
+    if (s.kind === 'terminal') {
+      return t('agency.tabs.terminalNamed', { number: s.tab?.terminalNumber ?? 1 });
+    }
+    return profiles.find((p) => p.id === s.profileId)?.label ?? s.profileId;
+  }
   const splitRightAllowed = canSplitRight !== undefined ? canSplitRight : canSplit;
   const splitDownAllowed = canSplitDown !== undefined ? canSplitDown : canSplit;
   const strip = useRef<HTMLDivElement | null>(null);
@@ -273,6 +312,14 @@ export function PaneHeader({
               key={tab.id}
               className={tabClassName}
               data-tab-id={tab.id}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const tabBtn = e.currentTarget.querySelector<HTMLButtonElement>('[role="tab"]');
+                if (!tabBtn) return;
+                (tabContextAnchor as { current: HTMLButtonElement | null }).current = tabBtn;
+                setContextMenuTab(tab);
+              }}
               style={isRenaming && renameWidth ? { width: renameWidth, flexBasis: renameWidth } : shift ? { transform: `translateX(${shift}px)` } : undefined}
             >
               {isRenaming ? (
@@ -400,6 +447,185 @@ export function PaneHeader({
             </PaneMenu>
           )}
         </div>
+        {onReopenTab && (
+          <div className="agency-dropdown wb-closed-tabs" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              ref={closedButton}
+              className="wb-pane-action-button wb-pane-closed-tabs-trigger"
+              data-closed-tabs-trigger
+              title={t('agency.tabs.recentlyClosed')}
+              aria-label={t('agency.tabs.recentlyClosed')}
+              aria-haspopup="menu"
+              aria-expanded={closedMenuOpen}
+              disabled={!online || busy}
+              onClick={() => setClosedMenuOpen((open) => !open)}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2.5 7.5A5.5 5.5 0 1 1 4.2 12" />
+                <path d="M2.5 3.5v4h4" />
+                <path d="M8 5v3.2l2 1.2" />
+              </svg>
+              {hasDetachedRunning && <span className="wb-closed-tabs-dot" aria-hidden="true" />}
+            </button>
+            {closedMenuOpen && (
+              <PaneMenu
+                anchor={closedButton}
+                label={t('agency.tabs.recentlyClosed')}
+                onClose={() => setClosedMenuOpen(false)}
+              >
+                {closedTabs.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-reopen-latest
+                    onClick={() => {
+                      setClosedMenuOpen(false);
+                      onReopenTab();
+                    }}
+                  >
+                    <span className="agency-dropdown-label">{t('agency.tabs.reopenClosed')}</span>
+                  </button>
+                )}
+                {closedTabs.length === 0 && orphanedDetached.length === 0 && (
+                  <div className="wb-closed-tabs-empty">{t('agency.tabs.noRecentlyClosed')}</div>
+                )}
+                {closedTabs.map((entry) => {
+                  const title = formatClosedEntryTitle(entry);
+                  const isActiveDetached = (entry.kind === 'terminal' || entry.kind === 'agent') &&
+                    (entry.lifecycle === 'starting' || entry.lifecycle === 'running' || entry.lifecycle === 'stopping');
+                  return (
+                    <div className="wb-closed-tab-row" key={entry.tabId}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agency-dropdown-item wb-closed-tab-reopen"
+                        data-reopen-tab={entry.tabId}
+                        aria-label={t('agency.tabs.reopenNamed', { name: title })}
+                        disabled={!online || busy}
+                        onClick={() => {
+                          setClosedMenuOpen(false);
+                          onReopenTab(entry.tabId);
+                        }}
+                      >
+                        <span className="agency-dropdown-label">{title}</span>
+                        {isActiveDetached && <span className="wb-closed-tab-badge">{t('agency.tabs.detachedRunning')}</span>}
+                      </button>
+                      {isActiveDetached && onTerminateDetachedSession && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wb-closed-tab-terminate"
+                          data-terminate-closed={entry.tabId}
+                          title={t('agency.tabs.terminateNamed', { name: title })}
+                          aria-label={t('agency.tabs.terminateNamed', { name: title })}
+                          disabled={!online || busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTerminateDetachedSession(entry.tabId);
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                {orphanedDetached.length > 0 && (
+                  <>
+                    <div className="wb-closed-tabs-section-label">{t('agency.tabs.detachedSection')}</div>
+                    {orphanedDetached.map((session) => {
+                      const title = formatSessionTitle(session);
+                      const tabId = session.tab!.id;
+                      return (
+                        <div className="wb-closed-tab-row" key={tabId}>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="agency-dropdown-item wb-closed-tab-reopen"
+                            data-reopen-tab={tabId}
+                            aria-label={t('agency.tabs.reopenNamed', { name: title })}
+                            disabled={!online || busy}
+                            onClick={() => {
+                              setClosedMenuOpen(false);
+                              onReopenTab(tabId);
+                            }}
+                          >
+                            <span className="agency-dropdown-label">{title}</span>
+                            <span className="wb-closed-tab-badge">{t('agency.tabs.detachedRunning')}</span>
+                          </button>
+                          {onTerminateDetachedSession && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="wb-closed-tab-terminate"
+                              data-terminate-detached={tabId}
+                              title={t('agency.tabs.terminateNamed', { name: title })}
+                              aria-label={t('agency.tabs.terminateNamed', { name: title })}
+                              disabled={!online || busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTerminateDetachedSession(tabId);
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
+              </PaneMenu>
+            )}
+          </div>
+        )}
+        {contextMenuTab && (
+          <PaneMenu
+            anchor={tabContextAnchor}
+            label={t('agency.tabs.tabActions')}
+            onClose={() => setContextMenuTab(null)}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = contextMenuTab;
+                setContextMenuTab(null);
+                beginRename(target.id, tabContextAnchor.current);
+              }}
+            >
+              {t('agency.web.rename')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = contextMenuTab;
+                setContextMenuTab(null);
+                onCloseTab(target);
+              }}
+            >
+              {t('agency.tabs.closeNamed', { name: getWorkspaceTabDisplayName(contextMenuTab, profiles) })}
+            </button>
+            {contextMenuTab.kind === 'native' &&
+              ['starting', 'running', 'stopping'].includes(contextMenuTab.session.lifecycle) &&
+              onTerminateTab && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-terminate-tab={contextMenuTab.id}
+                  onClick={() => {
+                    const target = contextMenuTab;
+                    setContextMenuTab(null);
+                    onTerminateTab(target);
+                  }}
+                >
+                  {t('agency.tabs.terminateSession')}
+                </button>
+              )}
+          </PaneMenu>
+        )}
 
         {isWebTab && zoomPercentage !== null && (
           <div className="wb-zoom-indicator" role="status" aria-live="polite">
@@ -510,6 +736,33 @@ export function PaneHeader({
                 }}
               >
                 <span className="agency-dropdown-label">{t('agency.splits.singlePane')}</span>
+              </button>
+            )}
+            {onReopenTab && (
+              <button
+                type="button"
+                role="menuitem"
+                className="agency-dropdown-item"
+                disabled={!online || closedTabs.length === 0}
+                onClick={() => {
+                  setPaneActionsOpen(false);
+                  onReopenTab();
+                }}
+              >
+                <span className="agency-dropdown-label">{t('agency.tabs.reopenClosed')}</span>
+              </button>
+            )}
+            {isSelectedLiveNative && selectedTab && onTerminateTab && (
+              <button
+                type="button"
+                role="menuitem"
+                className="agency-dropdown-item"
+                onClick={() => {
+                  setPaneActionsOpen(false);
+                  onTerminateTab(selectedTab);
+                }}
+              >
+                <span className="agency-dropdown-label">{t('agency.tabs.terminateSession')}</span>
               </button>
             )}
             {onMarkDone && (

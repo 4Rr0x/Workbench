@@ -33,6 +33,12 @@ export interface EditorTab {
   updatedAt: IsoTimestamp;
   /** Timestamp when the tab was intentionally closed, or null if open. */
   closedAt: IsoTimestamp | null;
+  /** Monotonic sequence assigned when closed into recently closed history, or null if open/evicted. */
+  closedSeq?: number | null;
+  /** Original pane ID where the tab lived when closed. */
+  closedPaneId?: string | null;
+  /** Original 0-based position within the pane when closed. */
+  closedPaneIndex?: number | null;
   /** Optional client-supplied idempotent launch identifier. */
   launchId?: string;
 }
@@ -122,7 +128,10 @@ export function isEditorTab(v: unknown): v is EditorTab {
     typeof rec.selected === 'boolean' &&
     typeof rec.createdAt === 'string' &&
     typeof rec.updatedAt === 'string' &&
-    (rec.closedAt === null || typeof rec.closedAt === 'string')
+    (rec.closedAt === null || typeof rec.closedAt === 'string') &&
+    (rec.closedSeq === undefined || rec.closedSeq === null || (Number.isSafeInteger(rec.closedSeq) && (rec.closedSeq as number) >= 1)) &&
+    (rec.closedPaneId === undefined || rec.closedPaneId === null || (typeof rec.closedPaneId === 'string' && rec.closedPaneId.length >= 1 && rec.closedPaneId.length <= 128)) &&
+    (rec.closedPaneIndex === undefined || rec.closedPaneIndex === null || (Number.isSafeInteger(rec.closedPaneIndex) && (rec.closedPaneIndex as number) >= 0))
   );
 }
 

@@ -131,13 +131,13 @@ test('two-phase close: slow process shutdown does not block concurrent tab opera
   });
 
   const closeStart = Date.now();
-  // Start closing s1 (will take at least 350ms)
+  // Start terminating s1 (will take at least 350ms)
   const closePromise = h.coordinator.nativeAction({
     type: 'agency.tab.action',
     requestId: 'close-s1',
     workspaceId: wsId,
     tabId: s1.tab.id,
-    action: 'close',
+    action: 'terminate',
   });
 
   // Small delay to ensure Phase 1 setup ran and Phase 2 is awaiting shutdown
@@ -215,8 +215,8 @@ test('two-phase close: duplicate close requests join the in-flight close without
     }, 150);
   });
 
-  const p1 = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-1', workspaceId: wsId, tabId: s1.tab.id, action: 'close' });
-  const p2 = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-2', workspaceId: wsId, tabId: s1.tab.id, action: 'close' });
+  const p1 = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-1', workspaceId: wsId, tabId: s1.tab.id, action: 'terminate' });
+  const p2 = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-2', workspaceId: wsId, tabId: s1.tab.id, action: 'terminate' });
 
   await Promise.all([p1, p2]);
 
@@ -247,7 +247,7 @@ test('two-phase close: process shutdown timeout raises session-unavailable and c
   };
 
   await assert.rejects(
-    h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-fail', workspaceId: wsId, tabId: s1.tab.id, action: 'close' }),
+    h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-fail', workspaceId: wsId, tabId: s1.tab.id, action: 'terminate' }),
     /Simulated supervisor communication failure/,
   );
 
@@ -279,7 +279,7 @@ test('two-phase close: layout reconciliation does not resurrect in-flight closin
     }, 200);
   });
 
-  const closePromise = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-s1', workspaceId: wsId, tabId: s1.tab.id, action: 'close' });
+  const closePromise = h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-s1', workspaceId: wsId, tabId: s1.tab.id, action: 'terminate' });
   await new Promise((r) => setTimeout(r, 20));
 
   // Reconcile layout while s1 is closing
@@ -290,4 +290,22 @@ test('two-phase close: layout reconciliation does not resurrect in-flight closin
   assert.equal(openIds.includes(s2.tab.id), true, 'listOpenTabIds must include non-closing tab');
 
   await closePromise;
+});
+
+test('non-destructive close detaches UI tab while keeping PTY running and allows later explicit terminate', async (t) => {
+  const h = await createTestHarness(t);
+  const wsId = h.workspace.id;
+
+  const s1 = await h.coordinator.createNative({ type: 'agency.session.create', requestId: 'c1', workspaceId: wsId, kind: 'terminal', cols: 80, rows: 24 });
+  assert.ok(s1.tab);
+
+  await h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'close-s1', workspaceId: wsId, tabId: s1.tab.id, action: 'close' });
+  assert.equal(h.getStopCount(), 0, 'close must not kill the underlying PTY');
+  assert.equal(h.terminals.get(s1.terminalId!)?.alive, true, 'terminal must remain alive');
+  assert.equal(h.native.get(s1.id)?.lifecycle, 'running', 'session must remain running');
+  assert.ok(h.native.get(s1.id)?.tab?.closedAt, 'UI tab must be marked closed');
+
+  await h.coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'term-s1', workspaceId: wsId, tabId: s1.tab.id, action: 'terminate' });
+  assert.equal(h.getStopCount(), 1, 'explicit terminate must stop the detached running PTY');
+  assert.equal(h.terminals.get(s1.terminalId!)?.alive, false, 'terminal must be stopped after terminate');
 });

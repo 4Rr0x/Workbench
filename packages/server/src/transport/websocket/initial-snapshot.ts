@@ -135,11 +135,18 @@ export function sendInitialSnapshot(deps: InitialSnapshotDeps): void {
     layouts: tabCoordinator.reconcileAllLayouts(),
   });
 
+  send(socket, {
+    type: 'agency.closedTabs.snapshot',
+    requestId: '',
+    tabs: tabCoordinator.listClosedHistory(),
+  });
+
   void tabReady.then(() => {
     send(socket, { type: 'agency.webTabs.snapshot', requestId: '', tabs: agencyBrowserTabs.listTabs() });
     send(socket, { type: 'agency.editorTabs.snapshot', requestId: '', tabs: agencyEditorTabs.listTabs() });
     send(socket, { type: 'agency.notifications.snapshot', requestId: '', notifications: agencyNotificationStore.list(), activityStates: agencyActivityManager.snapshot() });
     send(socket, { type: 'agency.layouts.snapshot', requestId: '', layouts: tabCoordinator.reconcileAllLayouts() });
+    send(socket, { type: 'agency.closedTabs.snapshot', requestId: '', tabs: tabCoordinator.listClosedHistory() });
   }).catch(() => undefined);
 
   // Lo que ya se sabe del plan de cada CLI; lo que llegue despues va por `onChange`.

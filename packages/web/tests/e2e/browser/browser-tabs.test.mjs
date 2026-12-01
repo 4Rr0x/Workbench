@@ -116,10 +116,7 @@ test('Browser compatibility preserves CLI input, mixed tabs and external ChatGPT
   await page.evaluate(()=>{window.agencyTest.setStatus('closed');window.agencyTest.setStatus('open');});
   await page.waitForFunction(before=>window.agencyTest.requests.filter(m=>m.type==='agency.webTabs.list').length>before,before);
   await page.getByRole('button',{name:'Close Renamed research',exact:true}).click();
-  const confirmBtn = page.getByRole('button', { name: 'Close Page', exact: true });
-  if (await confirmBtn.count()) {
-    await confirmBtn.click();
-  }
+  assert.equal(await page.getByRole('button', { name: 'Close Page', exact: true }).count(), 0);
   await page.getByRole('tab',{name:'Renamed research'}).waitFor({state:'detached'});
   const shell = page.getByRole('tab', {name:'Native shell'});
   await shell.waitFor();
@@ -159,7 +156,7 @@ test('Browser compatibility preserves CLI input, mixed tabs and external ChatGPT
   await page.getByRole('dialog',{name:'Configure profile'}).waitFor({state:'detached'});
   await page.getByRole('button',{name:'Start again',exact:true}).click();
   await page.waitForFunction(()=>window.agencyTest.requests.some(m=>m.type==='agency.session.create'));
-  const replaced=await page.evaluate(()=>window.agencyTest.requests.filter(m=>(m.type==='agency.tab.action'&&m.action==='close')||m.type==='agency.session.create').map(m=>m.type+':'+(m.tabId??m.profileId)));
+  const replaced=await page.evaluate(()=>window.agencyTest.requests.filter(m=>(m.type==='agency.tab.action'&&m.action==='terminate')||m.type==='agency.session.create').map(m=>m.type+':'+(m.tabId??m.profileId)));
   assert.deepEqual(replaced,['agency.tab.action:66666666-6666-4666-8666-666666666666','agency.session.create:codex-a']);
   assert.deepEqual(errors,[]);
 });

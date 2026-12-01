@@ -156,15 +156,10 @@ test('recoverable close lifecycle: immediate visual dismissal, background confir
   assert.ok(tabsInitial.some((t) => t?.includes('Shell A')));
   assert.ok(tabsInitial.some((t) => t?.includes('Shell B')));
 
-  // Case 1: Failure injection with rollback
+  // Case 1: Immediate close attempt with failure injection and rollback (no confirmation dialog)
   await page.evaluate(() => { window.failClose = true; });
   await page.getByRole('button', { name: 'Close Shell A' }).click();
-  // Confirmation dialog appears
-  await page.waitForSelector('.agency-modal-backdrop');
-  await page.getByRole('button', { name: 'Close session' }).click();
-
-  // Modal dismisses immediately upon click
-  await page.waitForSelector('.agency-modal-backdrop', { state: 'detached' });
+  assert.equal(await page.locator('.agency-modal-backdrop').count(), 0, 'Ordinary close must not open a confirmation dialog');
 
   // Because backend failed, error appears and Shell A is restored
   await page.waitForSelector('.agency-error-bar');
@@ -175,14 +170,10 @@ test('recoverable close lifecycle: immediate visual dismissal, background confir
   const tabsAfterRollback = await page.$$eval('.wb-session-tab', (els) => els.map((el) => el.textContent?.trim()));
   assert.ok(tabsAfterRollback.some((t) => t?.includes('Shell A')));
 
-  // Case 2: Successful close with immediate visual removal
+  // Case 2: Successful immediate close with 0ms visual removal and no modal
   await page.evaluate(() => { window.failClose = false; window.sent = []; });
   await page.getByRole('button', { name: 'Close Shell A' }).click();
-  await page.waitForSelector('.agency-modal-backdrop');
-  await page.getByRole('button', { name: 'Close session' }).click();
-
-  // Modal disappears immediately
-  await page.waitForSelector('.agency-modal-backdrop', { state: 'detached' });
+  assert.equal(await page.locator('.agency-modal-backdrop').count(), 0, 'Ordinary close must not open a confirmation dialog');
 
   // Tab Shell A is immediately gone from the tab bar (0ms perceived latency)
   const tabsDuringClose = await page.$$eval('.wb-session-tab', (els) => els.map((el) => el.textContent?.trim()));

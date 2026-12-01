@@ -60,6 +60,9 @@ export function sanitizeEditorTabForDurableStorage(tab: EditorTab): EditorTab {
     createdAt: tab.createdAt,
     updatedAt: tab.updatedAt,
     closedAt: tab.closedAt,
+    ...(tab.closedSeq !== undefined ? { closedSeq: tab.closedSeq } : {}),
+    ...(tab.closedPaneId !== undefined ? { closedPaneId: tab.closedPaneId } : {}),
+    ...(tab.closedPaneIndex !== undefined ? { closedPaneIndex: tab.closedPaneIndex } : {}),
     launchId: tab.launchId,
   };
 }

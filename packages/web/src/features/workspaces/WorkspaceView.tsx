@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AgencyCliProfile, AgencyRuntimeSession, AgencyWorkspace, CliProfileId,
-  EditorTab, MawActivityState, SplitDirection, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
+  EditorTab, MawActivityState, RecentlyClosedTab, SplitDirection, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
   BrowserFavorite,
 } from '@anvilary/workbench-shared';
 import {
   assignCreatedTab, swapPanes, countLeaves, createDefaultLayout, findPaneNode, getPaneNodes, moveTabBetweenPanes,
-  normalizeWebTabTitle, reconcileLayout, splitPane, closePane, updatePaneNode, updateSplitRatio, webTabProviderFor, MAX_LEAVES,
+  normalizeWebTabTitle, reconcileLayout, restoreReopenedTabLayout, splitPane, closePane, updatePaneNode, updateSplitRatio, webTabProviderFor, MAX_LEAVES,
 } from '@anvilary/workbench-shared';
 import type { AgentConnection } from '../../connection/connection.js';
 import type { AppSettingsApi } from '../settings/useAppSettings.js';
@@ -15,7 +15,7 @@ import { useBrowserFavicons } from '../browser/useBrowserFavicons.js';
 import { t } from '../../i18n/index.js';
 import { AgentProfileDialog } from '../agents/AgentProfileDialog.js';
 import { BrowserContextMenu } from '../browser/BrowserContextMenu.js';
-import { allWorkspaceTabs, selectedWorkspaceTab, type WorkspaceTab } from './workspace-model.js';
+import { allWorkspaceTabs, detachedActiveSessions, selectedWorkspaceTab, type WorkspaceTab } from './workspace-model.js';
 import { nativeLayoutCoordinator } from '../browser/native-layout-coordinator.js';
 import { PaneMovement } from '../panes/PaneMovement.js';
 import { PersistentSessionPanes } from '../panes/PersistentSessionPanes.js';
@@ -36,6 +36,7 @@ interface Props {
   sessions: readonly AgencyRuntimeSession[];
   webTabs: readonly WebTab[];
   editorTabs?: readonly EditorTab[];
+  closedTabs?: readonly RecentlyClosedTab[];
   getTabActivityVersion?: (workspaceId: WorkspaceId, tabId: string) => string;
   onTabDisplayed?: (workspaceId: WorkspaceId, tabId: string) => void;
   connection: AgentConnection;
@@ -58,6 +59,7 @@ interface Props {
 }
 
 const EMPTY_EDITOR_TABS: readonly EditorTab[] = [];
+const EMPTY_CLOSED_TABS: readonly RecentlyClosedTab[] = [];
 
 export const WorkspaceView = memo(function WorkspaceView({
   workspace,
@@ -66,6 +68,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   sessions,
   webTabs,
   editorTabs = EMPTY_EDITOR_TABS,
+  closedTabs = EMPTY_CLOSED_TABS,
   connection,
   request,
   online,
@@ -180,6 +183,43 @@ export const WorkspaceView = memo(function WorkspaceView({
   const [displayed, setDisplayed] = useState<ReadonlySet<string>>(() => new Set());
   const selecting = useRef(0);
   const flight = useRef(false);
+  const mutationTail = useRef<Promise<void>>(Promise.resolve());
+  const activeMutations = useRef(0);
+  const activeBusyMutations = useRef(0);
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const profilesRef = useRef(profiles);
+  profilesRef.current = profiles;
+  const enqueueMutation = useCallback(
+    <T,>(task: () => Promise<T>, options?: { showBusy?: boolean }): Promise<T> => {
+      const showBusy = options?.showBusy ?? true;
+      activeMutations.current += 1;
+      if (showBusy) {
+        activeBusyMutations.current += 1;
+        flight.current = true;
+        setBusy(true);
+      }
+      const run = mutationTail.current.then(
+        () => task(),
+        () => task(),
+      );
+      mutationTail.current = run.then(
+        () => undefined,
+        () => undefined,
+      ).finally(() => {
+        activeMutations.current = Math.max(0, activeMutations.current - 1);
+        if (showBusy) {
+          activeBusyMutations.current = Math.max(0, activeBusyMutations.current - 1);
+          if (activeBusyMutations.current === 0) {
+            flight.current = false;
+            if (mounted.current) setBusy(false);
+          }
+        }
+      });
+      return run;
+    },
+    [],
+  );
   const paneHosts = useRef(new Map<string, HTMLElement>());
   const [hostVersion, setHostVersion] = useState(0);
   const registerPaneHost = useCallback((paneId: string, element: HTMLElement | null) => {
@@ -203,12 +243,29 @@ export const WorkspaceView = memo(function WorkspaceView({
 
   const serverSelectedId = selectedWorkspaceTab(tabs)?.id;
 
+  const initialSavedLayoutApplied = useRef(Boolean(savedLayout));
+  const lastSavedLayoutAt = useRef<string | null>(savedLayout?.updatedAt ?? null);
   const currentTabKey = openTabIds.join(',');
   const [prevTabKey, setPrevTabKey] = useState(currentTabKey);
+  const incomingServerLayout =
+    savedLayout &&
+    savedLayout.workspaceId === workspace.id &&
+    activeMutations.current === 0 &&
+    lastSavedLayoutAt.current !== savedLayout.updatedAt &&
+    (!lastSavedLayoutAt.current || savedLayout.updatedAt >= lastSavedLayoutAt.current) &&
+    saveTimer.current === null
+      ? savedLayout
+      : null;
   let effectiveLayout = layout;
-  if (currentTabKey !== prevTabKey) {
-    setPrevTabKey(currentTabKey);
-    const reconciled = reconcileLayout(effectiveLayout, workspace.id, openTabIds, defaultSelected);
+  if (incomingServerLayout || currentTabKey !== prevTabKey) {
+    if (incomingServerLayout) {
+      lastSavedLayoutAt.current = incomingServerLayout.updatedAt;
+      initialSavedLayoutApplied.current = true;
+    }
+    if (currentTabKey !== prevTabKey) {
+      setPrevTabKey(currentTabKey);
+    }
+    const reconciled = reconcileLayout(incomingServerLayout ?? effectiveLayout, workspace.id, openTabIds, defaultSelected);
     effectiveLayout = reconciled;
     layoutRef.current = reconciled;
     setLayout(reconciled);
@@ -236,18 +293,17 @@ export const WorkspaceView = memo(function WorkspaceView({
     }
   }
 
-  const initialSavedLayoutApplied = useRef(Boolean(savedLayout));
   useEffect(() => {
-    if (savedLayout && savedLayout.workspaceId === workspace.id) {
-      setLayout((prev) => {
-        if (!initialSavedLayoutApplied.current || savedLayout.updatedAt > prev.updatedAt) {
-          initialSavedLayoutApplied.current = true;
-          const next = reconcileLayout(savedLayout, workspace.id, openTabIds, defaultSelected);
-          layoutRef.current = next;
-          return next;
-        }
-        return prev;
-      });
+    if (savedLayout && savedLayout.workspaceId === workspace.id && activeMutations.current === 0) {
+      const serverUpdated = lastSavedLayoutAt.current !== savedLayout.updatedAt
+        && (!lastSavedLayoutAt.current || savedLayout.updatedAt >= lastSavedLayoutAt.current);
+      if (!initialSavedLayoutApplied.current || (serverUpdated && saveTimer.current === null)) {
+        lastSavedLayoutAt.current = savedLayout.updatedAt;
+        initialSavedLayoutApplied.current = true;
+        const next = reconcileLayout(savedLayout, workspace.id, openTabIdsRef.current, defaultSelectedRef.current);
+        layoutRef.current = next;
+        setLayout(next);
+      }
     }
   }, [savedLayout, workspace.id, openTabIds, defaultSelected]);
 
@@ -560,101 +616,113 @@ export const WorkspaceView = memo(function WorkspaceView({
     }, true);
   }
 
-  async function add(kind: 'agent' | 'terminal', targetPaneId = creationTarget.current ?? layoutRef.current.focusedPaneId, profileOverride?: string) {
-    const profile = profileOverride ?? (kind === 'agent' ? profiles[0]?.id : undefined);
-    if (flight.current || !online || (kind === 'agent' && !profile)) {
+  async function add(
+    kind: 'agent' | 'terminal',
+    targetPaneId?: string,
+    profileOverride?: string,
+    preferFocusedPane = false,
+  ) {
+    const initialProfile = profileOverride ?? (kind === 'agent' ? profilesRef.current[0]?.id : undefined);
+    if (!onlineRef.current || (kind === 'agent' && !initialProfile)) {
       pendingSplit.current = null;
       return;
     }
-    const placed = await takeSplitPane(targetPaneId);
-    if (!placed) return;
-    flight.current = true;
-    const launchId = crypto.randomUUID();
-    creatingLaunch.current = launchId;
-    setBusy(true);
-    setError(null);
-    try {
-      const response = await request({
-        type: 'agency.session.create',
-        workspaceId: workspace.id,
-        kind,
-        targetPaneId: placed.paneId,
-        launchId,
-        cols: 100,
-        rows: 30,
-        ...(kind === 'agent' ? { profileId: profile as CliProfileId } : {}),
-      } as Parameters<Props['request']>[0]);
-      completeCreation(response, placed.paneId);
-    } catch (reason) {
-      if (placed.created) rollbackPane(placed.paneId);
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      creatingLaunch.current = null;
-      flight.current = false;
-      setBusy(false);
-    }
+    await enqueueMutation(async () => {
+      if (!mounted.current || !onlineRef.current) {
+        pendingSplit.current = null;
+        return;
+      }
+      const profile = profileOverride ?? (kind === 'agent' ? profilesRef.current[0]?.id : undefined);
+      if (kind === 'agent' && !profile) {
+        pendingSplit.current = null;
+        return;
+      }
+      const resolvedPaneId = targetPaneId ?? (preferFocusedPane ? layoutRef.current.focusedPaneId : (creationTarget.current ?? layoutRef.current.focusedPaneId));
+      const placed = await takeSplitPane(resolvedPaneId);
+      if (!placed) return;
+      const launchId = crypto.randomUUID();
+      creatingLaunch.current = launchId;
+      setError(null);
+      try {
+        const response = await request({
+          type: 'agency.session.create',
+          workspaceId: workspace.id,
+          kind,
+          targetPaneId: placed.paneId,
+          launchId,
+          cols: 100,
+          rows: 30,
+          ...(kind === 'agent' ? { profileId: profile as CliProfileId } : {}),
+        } as Parameters<Props['request']>[0]);
+        completeCreation(response, placed.paneId);
+      } catch (reason) {
+        if (placed.created) rollbackPane(placed.paneId);
+        setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        creatingLaunch.current = null;
+      }
+    });
   }
 
   async function startAgain(session: AgencyRuntimeSession) {
-    if (flight.current || !online || session.kind !== 'agent' || !session.tab) return;
-    flight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await request({
-        type: 'agency.tab.action',
-        workspaceId: workspace.id,
-        tabId: session.tab.id,
-        action: 'close',
-      });
-      await request({
-        type: 'agency.session.create',
-        workspaceId: workspace.id,
-        kind: 'agent',
-        launchId: crypto.randomUUID(),
-        cols: 100,
-        rows: 30,
-        profileId: session.profileId,
-      } as Parameters<Props['request']>[0]);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      flight.current = false;
-      setBusy(false);
-    }
+    if (!onlineRef.current || session.kind !== 'agent' || !session.tab) return;
+    await enqueueMutation(async () => {
+      if (!mounted.current || !onlineRef.current || !session.tab) return;
+      setError(null);
+      try {
+        await request({
+          type: 'agency.tab.action',
+          workspaceId: workspace.id,
+          tabId: session.tab.id,
+          action: 'terminate',
+        });
+        await request({
+          type: 'agency.session.create',
+          workspaceId: workspace.id,
+          kind: 'agent',
+          launchId: crypto.randomUUID(),
+          cols: 100,
+          rows: 30,
+          profileId: session.profileId,
+        } as Parameters<Props['request']>[0]);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
   }
 
   async function openEditorFile(filePath: string, targetPaneId = creationTarget.current ?? layoutRef.current.focusedPaneId) {
-    if (flight.current || !online || !filePath.trim()) {
+    if (!onlineRef.current || !filePath.trim()) {
       pendingSplit.current = null;
       return;
     }
-    const placed = await takeSplitPane(targetPaneId);
-    if (!placed) return;
-    flight.current = true;
-    setBusy(true);
-    try {
-      const response = await request({
-        type: 'agency.editorTab.open',
-        workspaceId: workspace.id,
-        filePath: filePath.trim(),
-        targetPaneId: placed.paneId,
-        select: true,
-      });
-      completeCreation(response, placed.paneId);
-      setFileDialog(null);
-      setFilePathInput('');
-    } catch (reason) {
-      if (placed.created) rollbackPane(placed.paneId);
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      flight.current = false;
-      setBusy(false);
-    }
+    await enqueueMutation(async () => {
+      if (!mounted.current || !onlineRef.current || !filePath.trim()) {
+        pendingSplit.current = null;
+        return;
+      }
+      const placed = await takeSplitPane(targetPaneId);
+      if (!placed) return;
+      try {
+        const response = await request({
+          type: 'agency.editorTab.open',
+          workspaceId: workspace.id,
+          filePath: filePath.trim(),
+          targetPaneId: placed.paneId,
+          select: true,
+        });
+        completeCreation(response, placed.paneId);
+        setFileDialog(null);
+        setFilePathInput('');
+      } catch (reason) {
+        if (placed.created) rollbackPane(placed.paneId);
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
   }
 
-  async function action(tab: WorkspaceTab, act: 'select' | 'close') {
-    if (!online) throw new Error(t('agency.web.disconnected'));
+  async function action(tab: WorkspaceTab, act: 'select' | 'close' | 'terminate') {
+    if (!onlineRef.current) throw new Error(t('agency.web.disconnected'));
     try {
       await request(
         tab.kind === 'web'
@@ -682,64 +750,129 @@ export const WorkspaceView = memo(function WorkspaceView({
     }
   }
 
-  async function close(tab: WorkspaceTab) {
+  async function removeTab(tab: WorkspaceTab, act: 'close' | 'terminate') {
     if (closingInFlight.current.has(tab.id)) return false;
     closingInFlight.current.add(tab.id);
     setClosing(null);
     setClosingTabIds((prev) => new Set(prev).add(tab.id));
-    try {
-      await action(tab, 'close');
-      if (tab.kind === 'editor') editorDraftStore.clearDraft(tab.id);
-      if (tab.kind === 'web') removeFavicon(tab.id);
-      return true;
-    } catch (reason) {
-      setClosingTabIds((prev) => {
-        const next = new Set(prev);
-        next.delete(tab.id);
-        return next;
-      });
-      setError(reason instanceof Error ? reason.message : String(reason));
-      return false;
-    } finally {
-      closingInFlight.current.delete(tab.id);
-    }
+    return enqueueMutation(async () => {
+      try {
+        await action(tab, tab.kind === 'native' ? act : 'close');
+        if (tab.kind === 'editor') editorDraftStore.clearDraft(tab.id);
+        if (tab.kind === 'web') removeFavicon(tab.id);
+        return true;
+      } catch (reason) {
+        setClosingTabIds((prev) => {
+          const next = new Set(prev);
+          next.delete(tab.id);
+          return next;
+        });
+        setError(reason instanceof Error ? reason.message : String(reason));
+        return false;
+      } finally {
+        closingInFlight.current.delete(tab.id);
+      }
+    }, { showBusy: false });
   }
 
-  async function createBrowserTab(targetPaneId: string, options: { url: string; title?: string; provider?: WebTabProvider }) {
-    if (flight.current || !online) return;
+  const close = (tab: WorkspaceTab) => removeTab(tab, 'close');
+  const terminate = (tab: WorkspaceTab) => removeTab(tab, 'terminate');
+
+  async function terminateDetachedSession(tabId: string) {
+    if (!onlineRef.current || closingInFlight.current.has(tabId)) return;
+    closingInFlight.current.add(tabId);
+    setError(null);
+    await enqueueMutation(async () => {
+      try {
+        if (!mounted.current || !onlineRef.current) return;
+        await request({
+          type: 'agency.tab.action',
+          workspaceId: workspace.id,
+          tabId,
+          action: 'terminate',
+        });
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        closingInFlight.current.delete(tabId);
+      }
+    }, { showBusy: false });
+  }
+
+  async function reopenClosedTab(tabId?: string) {
+    if (!onlineRef.current) return;
+    await enqueueMutation(async () => {
+      if (!mounted.current || !onlineRef.current) return;
+      setError(null);
+      try {
+        const response = await request({
+          type: 'agency.tab.reopen',
+          workspaceId: workspace.id,
+          ...(tabId ? { tabId } : {}),
+        });
+        if (response.type === 'agency.tab.reopened' && response.tabId) {
+          const reopenedId = response.tabId;
+          setClosingTabIds((prev) => {
+            if (!prev.has(reopenedId)) return prev;
+            const next = new Set(prev);
+            next.delete(reopenedId);
+            return next;
+          });
+          if (!openTabIdsRef.current.includes(reopenedId)) {
+            openTabIdsRef.current = [...openTabIdsRef.current, reopenedId];
+          }
+          if (response.layout) {
+            lastSavedLayoutAt.current = response.layout.updatedAt;
+            const reconciled = reconcileLayout(response.layout, workspace.id, openTabIdsRef.current, reopenedId);
+            layoutRef.current = reconciled;
+            setLayout(reconciled);
+          } else {
+            const restored = restoreReopenedTabLayout(layoutRef.current, reopenedId, response.paneId, response.paneIndex);
+            layoutRef.current = restored;
+            setLayout(restored);
+          }
+        }
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
+  }
+
+  async function createBrowserTab(targetPaneId: string | undefined, options: { url: string; title?: string; provider?: WebTabProvider }) {
+    if (!onlineRef.current) return;
     const resolved = resolveBrowserTabTarget(options);
     if (!resolved.ok) {
       setError(t('agency.web.invalidUrl'));
       return;
     }
 
-    const placed = await takeSplitPane(targetPaneId);
-    if (!placed) return;
-    flight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      const launchId = crypto.randomUUID();
-      creatingLaunch.current = launchId;
-      const response = await request({
-        type: 'agency.webTab.create',
-        workspaceId: workspace.id,
-        url: resolved.url,
-        provider: resolved.provider,
-        title: resolved.title,
-        select: true,
-        targetPaneId: placed.paneId,
-        launchId,
-      });
-      completeCreation(response, placed.paneId);
-    } catch (reason) {
-      if (placed.created) rollbackPane(placed.paneId);
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      creatingLaunch.current = null;
-      flight.current = false;
-      setBusy(false);
-    }
+    await enqueueMutation(async () => {
+      if (!mounted.current || !onlineRef.current) return;
+      const resolvedPaneId = targetPaneId ?? layoutRef.current.focusedPaneId;
+      const placed = await takeSplitPane(resolvedPaneId);
+      if (!placed) return;
+      setError(null);
+      try {
+        const launchId = crypto.randomUUID();
+        creatingLaunch.current = launchId;
+        const response = await request({
+          type: 'agency.webTab.create',
+          workspaceId: workspace.id,
+          url: resolved.url,
+          provider: resolved.provider,
+          title: resolved.title,
+          select: true,
+          targetPaneId: placed.paneId,
+          launchId,
+        });
+        completeCreation(response, placed.paneId);
+      } catch (reason) {
+        if (placed.created) rollbackPane(placed.paneId);
+        setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        creatingLaunch.current = null;
+      }
+    });
   }
 
   function handleSelectFavorite(targetPaneId: string, favorite: BrowserFavorite) {
@@ -762,6 +895,29 @@ export const WorkspaceView = memo(function WorkspaceView({
     setClosing(null);
     setFileDialog(null);
   }, []);
+
+  const workspaceClosedTabs = closedTabs.filter((tab) => tab.workspaceId === workspace.id);
+  const detachedSessions = detachedActiveSessions(sessions, workspace.id);
+
+  const reopenClosedRef = useRef(() => {});
+  reopenClosedRef.current = () => { void reopenClosedTab(); };
+
+  useEffect(() => {
+    if (!activeWorkspace) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.altKey) return;
+      if (document.querySelector('[role="dialog"], [role="menu"], .wb-tab-name-input')) return;
+      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+      const primary = (event.ctrlKey && !event.metaKey) || (isMac && event.metaKey && !event.ctrlKey);
+      if (primary && event.shiftKey && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        event.stopPropagation();
+        reopenClosedRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [activeWorkspace]);
 
   const leafCount = countLeaves(layout.tree);
   const maximizedNode = layout.maximizedPaneId ? findPaneNode(layout.tree, layout.maximizedPaneId) : null;
@@ -809,16 +965,22 @@ export const WorkspaceView = memo(function WorkspaceView({
           showSinglePane={leafCount > 1}
           onSelectTab={handleSelectTab}
           onCloseTab={(tab) => {
-            const session = tab.kind === 'native' ? tab.session : undefined;
-            if (session && ['starting', 'running', 'stopping'].includes(session.lifecycle)) {
-              setClosing(tab);
-            } else if (tab.kind === 'editor' && (unsavedTabIds.has(tab.id) || editorDraftStore.isDirty(tab.id))) {
-              setClosing(tab);
-            } else if (tab.kind === 'web') {
+            if (tab.kind === 'editor' && (unsavedTabIds.has(tab.id) || editorDraftStore.isDirty(tab.id))) {
               setClosing(tab);
             } else {
               void close(tab);
             }
+          }}
+          onTerminateTab={(tab) => {
+            void terminate(tab);
+          }}
+          closedTabs={workspaceClosedTabs}
+          detachedSessions={detachedSessions}
+          onReopenTab={(tabId) => {
+            void reopenClosedTab(tabId);
+          }}
+          onTerminateDetachedSession={(tabId) => {
+            void terminateDetachedSession(tabId);
           }}
           onSplit={handleSplit}
           onClosePane={handleClosePane}
@@ -899,7 +1061,7 @@ export const WorkspaceView = memo(function WorkspaceView({
         onError={setError}
         onCloseTab={(tab) => {
           const match = tabs.find((item) => item.id === tab.id);
-          if (match) setClosing(match);
+          if (match) void close(match);
         }}
         onMoveNext={(tabId) => {
           const panes = getPaneNodes(layoutRef.current.tree);

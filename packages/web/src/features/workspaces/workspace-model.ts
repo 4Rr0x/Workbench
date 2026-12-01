@@ -2,7 +2,7 @@ import type { AgentConnection } from '../../connection/connection.js';
 import type {
   AgencyCliProfile, AgencyProject, AgencyRuntimeSession, AgencyServerMessage,
   AgencyClientMessage, AgencyWorkspace, AgencyAgentSession, AgencyProfileCapabilities,
-  BrowserProfile, ClientMessage,
+  BrowserProfile, ClientMessage, RecentlyClosedTab,
   SessionActivity, SessionLifecycle, WorkspaceId, ProjectId, CliProfileId, WebTab, EditorTab,
 } from '@anvilary/workbench-shared';
 
@@ -26,13 +26,24 @@ export interface AgencySnapshot {
   sessions: readonly AgencyRuntimeSession[];
   webTabs: readonly WebTab[];
   editorTabs: readonly EditorTab[];
+  closedTabs: readonly RecentlyClosedTab[];
   layouts: Record<WorkspaceId, import('@anvilary/workbench-shared').WorkspacePaneLayout>;
   layoutWarnings?: Record<WorkspaceId, string>;
 }
 
 export const EMPTY_AGENCY_SNAPSHOT: AgencySnapshot = {
-  projects: [], workspaces: [], profiles: [], browserProfiles: [], sessions: [], webTabs: [], editorTabs: [], layouts: {}, layoutWarnings: {},
+  projects: [], workspaces: [], profiles: [], browserProfiles: [], sessions: [], webTabs: [], editorTabs: [], closedTabs: [], layouts: {}, layoutWarnings: {},
 };
+
+export function detachedActiveSessions(sessions: readonly AgencyRuntimeSession[], workspaceId: WorkspaceId): AgencyRuntimeSession[] {
+  return sessions.filter(
+    session =>
+      session.workspaceId === workspaceId &&
+      session.tab?.current &&
+      session.tab.closedAt !== null &&
+      (session.lifecycle === 'starting' || session.lifecycle === 'running' || session.lifecycle === 'stopping'),
+  );
+}
 
 export function workspaceTabs(sessions: readonly AgencyRuntimeSession[], workspaceId: WorkspaceId): AgencyRuntimeSession[] {
   return sessions.filter(session => session.workspaceId === workspaceId && session.tab?.current && !session.tab.closedAt)
@@ -178,6 +189,7 @@ export function pruneWorkspaceData(snapshot: AgencySnapshot, workspaceId: Worksp
     sessions: snapshot.sessions.filter((s) => s.workspaceId !== workspaceId),
     webTabs: snapshot.webTabs.filter((t) => t.workspaceId !== workspaceId),
     editorTabs: snapshot.editorTabs.filter((t) => t.workspaceId !== workspaceId),
+    closedTabs: snapshot.closedTabs.filter((t) => t.workspaceId !== workspaceId),
     layouts: nextLayouts,
     layoutWarnings: nextWarnings,
   };
@@ -201,6 +213,7 @@ export function pruneProjectData(snapshot: AgencySnapshot, projectId: ProjectId)
     sessions: snapshot.sessions.filter((s) => !targetWorkspaceIds.has(s.workspaceId)),
     webTabs: snapshot.webTabs.filter((t) => !targetWorkspaceIds.has(t.workspaceId)),
     editorTabs: snapshot.editorTabs.filter((t) => !targetWorkspaceIds.has(t.workspaceId)),
+    closedTabs: snapshot.closedTabs.filter((t) => !targetWorkspaceIds.has(t.workspaceId)),
     layouts: nextLayouts,
     layoutWarnings: nextWarnings,
   };

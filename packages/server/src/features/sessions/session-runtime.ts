@@ -27,6 +27,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const ACTIVE = new Set(['starting', 'running', 'stopping']);
 const MAX_ACTIVE_SESSIONS = MAX_SESSIONS;
 const NOW = (): string => new Date().toISOString();
+const NEXT_NOW = (prev?: string | null): string => {
+  const prevMs = prev ? Date.parse(prev) : 0;
+  return new Date(Math.max(Date.now(), Number.isFinite(prevMs) ? prevMs + 1 : 0)).toISOString();
+};
+
+export interface CloseTabHistoryMeta {
+  closedSeq?: number;
+  closedPaneId?: string | null;
+  closedPaneIndex?: number | null;
+}
 
 export type AgencySessionCreateInput =
   | { workspaceId: WorkspaceId; kind: 'terminal'; cols: number; rows: number; launchId?: string; tabId?: string }
@@ -715,17 +725,24 @@ export class AgencySessionRuntime extends EventEmitter {
     return this.closingTabs.has(tabId);
   }
 
-  async tabAction(workspaceId: WorkspaceId, tabId: string, action: 'select' | 'close' | 'resume'): Promise<void> {
+  async tabAction(
+    workspaceId: WorkspaceId,
+    tabId: string,
+    action: 'select' | 'close' | 'resume' | 'terminate',
+    closeMeta?: CloseTabHistoryMeta,
+  ): Promise<void> {
     checkId(workspaceId); checkId(tabId);
-    if (action === 'close') {
+    if (action === 'terminate') {
       const existing = this.closingTabs.get(tabId);
       if (existing) return existing;
     }
-    const source = this.list(workspaceId).find(s => s.tab?.id === tabId && s.tab.current && !s.tab.closedAt);
+    const source = action === 'terminate'
+      ? this.list(workspaceId).find(s => s.tab?.id === tabId && s.tab.current)
+      : this.list(workspaceId).find(s => s.tab?.id === tabId && s.tab.current && !s.tab.closedAt);
     if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
     if (action === 'resume') { await this.resumeTab(workspaceId, tabId); return; }
-    if (action === 'close') {
-      const closePromise = (async () => {
+    if (action === 'terminate') {
+      const terminatePromise = (async () => {
         try {
           if (ACTIVE.has(source.lifecycle)) {
             await this.stop(source.id);
@@ -748,9 +765,20 @@ export class AgencySessionRuntime extends EventEmitter {
             for (const row of rows) {
               if (!row.tab) continue;
               const tab = { ...row.tab };
-              if (tab.id === tabId) { tab.closedAt = updatedAt; tab.selected = false; }
-              else if (wasSelected) tab.selected = tab.current && tab.id === next?.tab?.id;
-              if (tab.selected === row.tab.selected && tab.closedAt === row.tab.closedAt) continue;
+              if (tab.id === tabId) {
+                tab.closedAt = tab.closedAt ?? updatedAt;
+                tab.selected = false;
+                tab.closedSeq = null;
+                tab.closedPaneId = null;
+                tab.closedPaneIndex = null;
+              } else if (wasSelected) {
+                tab.selected = tab.current && !tab.closedAt && tab.id === next?.tab?.id;
+              }
+              if (
+                tab.selected === row.tab.selected &&
+                tab.closedAt === row.tab.closedAt &&
+                (tab.closedSeq ?? null) === (row.tab.closedSeq ?? null)
+              ) continue;
               changed.push(row);
               this.sessions.set(row.id, { ...row, tab, updatedAt });
             }
@@ -759,7 +787,7 @@ export class AgencySessionRuntime extends EventEmitter {
             catch (error) {
               for (const row of changed) {
                 const current = this.sessions.get(row.id)!;
-                this.sessions.set(row.id, { ...current, tab: row.tab });
+                this.sessions.set(row.id, { ...current, tab: row.tab, updatedAt: row.updatedAt });
               }
               throw error;
             }
@@ -769,8 +797,45 @@ export class AgencySessionRuntime extends EventEmitter {
           this.closingTabs.delete(tabId);
         }
       })();
-      this.closingTabs.set(tabId, closePromise);
-      return closePromise;
+      this.closingTabs.set(tabId, terminatePromise);
+      return terminatePromise;
+    }
+    if (action === 'close') {
+      // UI tab closure is non-destructive: detach from the tab strip while keeping any running PTY alive.
+      await this.workspaces.withSessionReservation(workspaceId, async () => {
+        const rows = this.list(workspaceId);
+        const wasSelected = rows.find(s => s.tab?.id === tabId && s.tab.current)?.tab?.selected;
+        const next = rows.filter(s => s.tab?.current && !s.tab.closedAt && s.tab.id !== tabId).sort((a,b) => a.tab!.order - b.tab!.order)[0];
+        const changed: AgencyRuntimeSession[] = [];
+        const updatedAt = NOW();
+        for (const row of rows) {
+          if (!row.tab) continue;
+          const tab = { ...row.tab };
+          if (tab.id === tabId) {
+            tab.closedAt = updatedAt;
+            tab.selected = false;
+            if (closeMeta?.closedSeq !== undefined) tab.closedSeq = closeMeta.closedSeq;
+            if (closeMeta?.closedPaneId !== undefined) tab.closedPaneId = closeMeta.closedPaneId;
+            if (closeMeta?.closedPaneIndex !== undefined) tab.closedPaneIndex = closeMeta.closedPaneIndex;
+          } else if (wasSelected) {
+            tab.selected = tab.current && !tab.closedAt && tab.id === next?.tab?.id;
+          }
+          if (tab.selected === row.tab.selected && tab.closedAt === row.tab.closedAt && tab.closedSeq === row.tab.closedSeq) continue;
+          changed.push(row);
+          this.sessions.set(row.id, { ...row, tab, updatedAt });
+        }
+        if (!changed.length) return;
+        try { await this.persist(); }
+        catch (error) {
+          for (const row of changed) {
+            const current = this.sessions.get(row.id)!;
+            this.sessions.set(row.id, { ...current, tab: row.tab, updatedAt: row.updatedAt });
+          }
+          throw error;
+        }
+        for (const row of changed) this.emit('changed', this.sessions.get(row.id));
+      });
+      return;
     }
     await this.workspaces.withSessionReservation(workspaceId, async () => {
       const rows = this.list(workspaceId);
@@ -797,6 +862,75 @@ export class AgencySessionRuntime extends EventEmitter {
         throw error;
       }
       for (const row of changed) this.emit('changed', this.sessions.get(row.id));
+    });
+  }
+
+  /** Reopen a closed tab without spawning a duplicate process or restarting an exited command. */
+  async reopenTab(workspaceId: WorkspaceId, tabId: string): Promise<AgencyRuntimeSession> {
+    this.assertReady();
+    checkId(workspaceId); checkId(tabId);
+    return this.workspaces.withSessionReservation(workspaceId, async (workspace) => {
+      if (!workspace || workspace.status !== 'active') {
+        throw new AgencyRuntimeError('conflict', 'Workspace is unavailable');
+      }
+      const rows = this.list(workspaceId);
+      const source = rows.find(s => s.tab?.id === tabId && s.tab.current && s.tab.closedAt !== null);
+      if (!source?.tab) throw new AgencyRuntimeError('not-found', 'Closed tab does not exist');
+      const changed: AgencyRuntimeSession[] = [];
+      for (const row of rows) {
+        if (!row.tab) continue;
+        const tab = { ...row.tab };
+        const updatedAt = NEXT_NOW(row.updatedAt);
+        if (tab.id === tabId && tab.current) {
+          tab.closedAt = null;
+          tab.selected = true;
+          tab.closedSeq = null;
+          tab.closedPaneId = null;
+          tab.closedPaneIndex = null;
+        } else if (tab.selected) {
+          tab.selected = false;
+        } else {
+          continue;
+        }
+        changed.push(row);
+        this.sessions.set(row.id, { ...row, tab, updatedAt });
+      }
+      try { await this.persist(); }
+      catch (error) {
+        for (const row of changed) {
+          const current = this.sessions.get(row.id)!;
+          this.sessions.set(row.id, { ...current, tab: row.tab, updatedAt: row.updatedAt });
+        }
+        throw error;
+      }
+      for (const row of changed) this.emit('changed', this.sessions.get(row.id));
+      return this.sessions.get(source.id)!;
+    });
+  }
+
+  /** Evict history metadata for older closed entries without terminating any running PTY. */
+  async evictClosedHistory(workspaceId: WorkspaceId, tabIds: readonly string[]): Promise<void> {
+    this.assertReady();
+    checkId(workspaceId);
+    if (tabIds.length === 0) return;
+    const evictSet = new Set(tabIds);
+    await this.workspaces.withSessionReservation(workspaceId, async () => {
+      const changed: AgencyRuntimeSession[] = [];
+      for (const row of this.list(workspaceId)) {
+        if (!row.tab || !evictSet.has(row.tab.id) || row.tab.closedAt === null) continue;
+        if ((row.tab.closedSeq ?? null) === null && (row.tab.closedPaneId ?? null) === null && (row.tab.closedPaneIndex ?? null) === null) continue;
+        changed.push(row);
+        this.sessions.set(row.id, {
+          ...row,
+          tab: { ...row.tab, closedSeq: null, closedPaneId: null, closedPaneIndex: null },
+        });
+      }
+      if (!changed.length) return;
+      try { await this.persist(); }
+      catch (error) {
+        for (const row of changed) this.sessions.set(row.id, row);
+        throw error;
+      }
     });
   }
 

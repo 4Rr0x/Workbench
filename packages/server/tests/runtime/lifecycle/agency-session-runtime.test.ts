@@ -1000,7 +1000,7 @@ test('mixed CLI profiles, repeated profile conversations and shell tabs coexist;
     assert.equal(f.terminals.opens.length,before);
     const order=[...agents,...shells].map(s=>s.tab!.id).reverse();await f.runtime.orderTabs(f.one.id,order);
     assert.deepEqual(f.runtime.list(f.one.id).sort((a,b)=>a.tab!.order-b.tab!.order).map(s=>s.tab!.id),order);
-    await f.runtime.tabAction(f.one.id,shells[1]!.tab!.id,'close');
+    await f.runtime.tabAction(f.one.id,shells[1]!.tab!.id,'terminate');
     assert.ok(f.runtime.get(shells[1]!.id)?.tab?.closedAt);
     assert.equal(f.runtime.get(shells[1]!.id)?.stoppedByUser,true);
     for(const session of [...agents,shells[0]!,shells[2]!])assert.equal(f.terminals.get(session.terminalId!)?.alive,true);
@@ -1015,7 +1015,7 @@ test('launch operation IDs are single-flight and durable; logical tab count is i
     await f.runtime.initialize();const launchId=randomUUID();
     const results=await Promise.all(Array.from({length:8},()=>f.runtime.create({kind:'terminal',workspaceId:f.one.id,launchId,cols:80,rows:24})));
     assert.equal(new Set(results.map(s=>s.id)).size,1);assert.equal(f.terminals.opens.length,1);
-    await f.runtime.tabAction(f.one.id,results[0]!.tab!.id,'close');
+    await f.runtime.tabAction(f.one.id,results[0]!.tab!.id,'terminate');
     assert.equal((await f.runtime.create({kind:'terminal',workspaceId:f.one.id,launchId,cols:80,rows:24})).id,results[0]!.id);
     assert.equal(f.terminals.opens.length,1,'Closed duplicate request must not resurrect');
     const many=await Promise.allSettled(Array.from({length:101},()=>f.runtime.create({kind:'terminal',workspaceId:f.one.id,cols:80,rows:24})));
@@ -1077,14 +1077,16 @@ test('inactive workspaces and explicitly closed shell tabs never recover', async
   }
 });
 
-test('closing all tabs resolves workspace deletion blockers without erasing historical/native metadata', async () => {
+test('closing and terminating all tabs resolves workspace deletion blockers without erasing historical/native metadata', async () => {
   const cwd=await mkdtemp(path.join(tmpdir(),'maw-tabs-delete-'));const f=fixture(cwd);
   try {
     await f.runtime.initialize();const one=await f.runtime.create({kind:'terminal',workspaceId:f.one.id,cols:80,rows:24});
     const two=await f.runtime.create({kind:'terminal',workspaceId:f.one.id,cols:80,rows:24});
     assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),true);
     await f.runtime.tabAction(f.one.id,one.tab!.id,'close');assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),true);
-    await f.runtime.tabAction(f.one.id,two.tab!.id,'close');assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),false);
+    await f.runtime.tabAction(f.one.id,two.tab!.id,'close');assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),true,'Detached running sessions still count as active workspace references');
+    await f.runtime.tabAction(f.one.id,one.tab!.id,'terminate');assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),true);
+    await f.runtime.tabAction(f.one.id,two.tab!.id,'terminate');assert.equal(f.runtime.hasWorkspaceReferences(f.one.id),false);
     assert.equal(f.runtime.list(f.one.id).length,2,'Historical attempts remain durable');
   } finally {f.runtime.dispose();await rm(cwd,{recursive:true,force:true});}
 });

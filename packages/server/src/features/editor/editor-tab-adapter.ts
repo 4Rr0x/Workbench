@@ -323,7 +323,12 @@ export class EditorTabAdapter {
   async closeTab(
     workspaceId: WorkspaceId,
     tabId: string,
-    options?: { allowInactiveWorkspace?: boolean },
+    options?: {
+      allowInactiveWorkspace?: boolean;
+      closedSeq?: number | null;
+      closedPaneId?: string | null;
+      closedPaneIndex?: number | null;
+    },
   ): Promise<EditorTab> {
     return this.change(
       workspaceId,
@@ -339,11 +344,74 @@ export class EditorTabAdapter {
           selected: false,
           closedAt: now,
           updatedAt: now,
+          ...(options?.closedSeq !== undefined ? { closedSeq: options.closedSeq } : {}),
+          ...(options?.closedPaneId !== undefined ? { closedPaneId: options.closedPaneId } : {}),
+          ...(options?.closedPaneIndex !== undefined ? { closedPaneIndex: options.closedPaneIndex } : {}),
         };
         this.tabs.set(tabId, updated);
         return updated;
       },
       options,
+    );
+  }
+
+  async reopenTab(workspaceId: WorkspaceId, tabId: string): Promise<EditorTab> {
+    return this.change(workspaceId, async () => {
+      const tab = this.tabs.get(tabId);
+      if (!tab || tab.workspaceId !== workspaceId || tab.closedAt === null) {
+        throw new EditorTabStoreError('not-found', `Closed editor tab ${tabId} not found in workspace`);
+      }
+
+      const now = new Date().toISOString();
+      const existing = this.listTabs(workspaceId).find((t) => t.filePath === tab.filePath);
+      if (existing) {
+        this.tabs.set(tabId, {
+          ...tab,
+          closedSeq: null,
+          closedPaneId: null,
+          closedPaneIndex: null,
+        });
+        return this.select(workspaceId, existing.id);
+      }
+
+      for (const t of this.listTabs(workspaceId)) {
+        if (t.selected) {
+          this.tabs.set(t.id, { ...t, selected: false, updatedAt: now });
+        }
+      }
+      const reopened: EditorTab = {
+        ...tab,
+        closedAt: null,
+        closedSeq: null,
+        closedPaneId: null,
+        closedPaneIndex: null,
+        selected: true,
+        updatedAt: now,
+      };
+      this.tabs.set(tabId, reopened);
+      await this.selectionCoordinator?.unselectOtherTabs?.(workspaceId);
+      return reopened;
+    });
+  }
+
+  async evictClosedHistory(workspaceId: WorkspaceId, tabIds: readonly string[]): Promise<void> {
+    if (tabIds.length === 0) return;
+    const evictSet = new Set(tabIds);
+    await this.change(
+      workspaceId,
+      async () => {
+        for (const tab of this.tabs.values()) {
+          if (tab.workspaceId === workspaceId && tab.closedAt !== null && evictSet.has(tab.id)) {
+            this.tabs.set(tab.id, {
+              ...tab,
+              closedSeq: null,
+              closedPaneId: null,
+              closedPaneIndex: null,
+            });
+          }
+        }
+      },
+      { allowInactiveWorkspace: true },
     );
   }
 

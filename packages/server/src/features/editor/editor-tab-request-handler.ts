@@ -20,6 +20,11 @@ export type EditorTabHandlerResponse =
 export interface EditorTabHandlerContext {
   adapter: EditorTabAdapter;
   publish?: (message: EditorTabServerMessage) => void;
+  closedMeta?: {
+    closedSeq?: number | null;
+    closedPaneId?: string | null;
+    closedPaneIndex?: number | null;
+  };
 }
 
 export async function handleEditorTabMessage(
@@ -102,7 +107,7 @@ export async function handleEditorTabMessage(
       }
 
       case 'agency.editorTab.close': {
-        const tab = await context.adapter.closeTab(message.workspaceId, message.tabId);
+        const tab = await context.adapter.closeTab(message.workspaceId, message.tabId, context.closedMeta);
         context.publish?.({
           type: 'agency.editorTab.changed',
           change: 'closed',

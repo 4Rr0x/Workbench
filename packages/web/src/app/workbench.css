@@ -1575,6 +1575,40 @@
   color: var(--ink);
 }
 
+.wb-closed-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.wb-pane-closed-tabs-trigger {
+  position: relative;
+  margin: 2px 2px 2px 0;
+}
+.wb-closed-tabs-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agency-ember, #d97706);
+  pointer-events: none;
+}
+.wb-closed-tabs-empty,
+.wb-closed-tabs-section-label {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.wb-closed-tab-row {
+  display: flex;
+  align-items: center;
+}
+.wb-closed-tab-badge {
+  font-size: 11px;
+  color: var(--agency-ember, #d97706);
+}
+
 .wb-pane-actions {
   display: flex;
   align-items: center;

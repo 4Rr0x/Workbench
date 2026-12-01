@@ -18,6 +18,11 @@ export type WebTabHandlerResponse = WebTabServerMessage | Extract<AgencyServerMe
 export interface WebTabHandlerContext {
   adapter: BrowserTabAdapter;
   publish?: (message: WebTabServerMessage) => void;
+  closedMeta?: {
+    closedSeq?: number | null;
+    closedPaneId?: string | null;
+    closedPaneIndex?: number | null;
+  };
 }
 
 export async function handleWebTabMessage(
@@ -130,7 +135,7 @@ export async function handleWebTabMessage(
       }
 
       case 'agency.webTab.close': {
-        const tab = await context.adapter.closeTab(message.workspaceId, message.tabId);
+        const tab = await context.adapter.closeTab(message.workspaceId, message.tabId, context.closedMeta);
         context.publish?.({
           type: 'agency.webTab.changed',
           change: 'closed',

@@ -340,8 +340,14 @@ export function WorkbenchSidebar({
                   <div className="agency-project-children" data-sidebar-project-children={project.id}>
                     {items.map((workspace, workspaceIndex) => {
                       const collection = workspaceTabs(sessions, workspace.id);
-                      const attention = collection.some(item => isAttention(item.activity));
-                      const working = collection.some(item => item.activity === 'working');
+                      const liveSessions = sessions.filter(
+                        item =>
+                          item.workspaceId === workspace.id &&
+                          item.tab?.current &&
+                          (!item.tab.closedAt || ['starting', 'running', 'stopping'].includes(item.lifecycle)),
+                      );
+                      const attention = liveSessions.some(item => isAttention(item.activity));
+                      const working = liveSessions.some(item => item.activity === 'working');
                       const isWsMenuOpen = openMenu?.type === 'workspace' && openMenu.id === workspace.id;
                       const isWsDrag = activeDrag?.kind === 'workspace' && activeDrag.projectId === workspace.projectId;
                       const isWsDragging = isWsDrag && activeDrag.id === workspace.id;
@@ -365,7 +371,7 @@ export function WorkbenchSidebar({
                       const wsStyle: CSSProperties | undefined = isWsDrag && !isWsDragging && wsDisplacement !== 0
                         ? { transform: `translateY(${wsDisplacement}px)` }
                         : undefined;
-                      const statusTone = attention ? 'attention' : working ? 'working' : collection.some(item => item.lifecycle === 'running') ? 'idle' : 'muted';
+                      const statusTone = attention ? 'attention' : working ? 'working' : liveSessions.some(item => item.lifecycle === 'running') ? 'idle' : 'muted';
 
                       return (
                         <div

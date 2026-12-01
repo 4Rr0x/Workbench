@@ -283,8 +283,7 @@ test('live terminals keep scrollback, selection and the PTY attachment across sw
   assert.equal((await snapshot()).disposed, 0);
 
   await page.getByRole('button', { name: 'Close Shell A' }).click();
-  assert.equal((await snapshot()).disposed, 0);
-  await page.getByRole('button', { name: 'Close session' }).click();
+  assert.equal(await page.locator('.agency-modal-backdrop').count(), 0);
   await page.waitForFunction(() => window.disposed === 1);
   const afterClose = await snapshot();
   assert.deepEqual(afterClose.detaches, ['term-a']);

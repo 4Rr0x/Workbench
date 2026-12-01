@@ -94,6 +94,7 @@ interface WorkspaceSlotProps {
   sessions: readonly any[];
   webTabs: readonly any[];
   editorTabs?: readonly any[];
+  closedTabs?: readonly any[];
   onTabDisplayed: (workspaceId: WorkspaceId, tabId: string) => void;
   draft: string;
   updateDraft: (workspaceId: string, value: string) => void;
@@ -121,6 +122,7 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
   sessions,
   webTabs,
   editorTabs,
+  closedTabs,
   onTabDisplayed,
   draft,
   updateDraft,
@@ -173,6 +175,7 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
         sessions={sessions}
         webTabs={webTabs}
         editorTabs={editorTabs}
+        closedTabs={closedTabs}
         onTabDisplayed={onTabDisplayed}
         draft={draft}
         onDraft={onDraft}
@@ -937,6 +940,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                   sessions={data.sessions}
                   webTabs={data.webTabs}
                   editorTabs={data.editorTabs}
+                  closedTabs={data.closedTabs}
                   onTabDisplayed={handleTabDisplayed}
                   draft={drafts[ws.id] ?? ''}
                   updateDraft={updateDraft}

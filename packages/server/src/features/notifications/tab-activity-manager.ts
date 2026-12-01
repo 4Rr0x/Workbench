@@ -303,15 +303,17 @@ export class TabActivityManager extends EventEmitter {
     tabId: string;
     sessionId?: RuntimeSessionId;
     source: 'cli' | 'shell' | 'browser';
+    allowReopen?: boolean;
   }): Promise<TabActivityRecord> {
     const key = this.makeKey(input.workspaceId, input.tabId);
     const existing = this.states.get(key);
-    if (existing?.closed && (!input.sessionId || input.sessionId === existing.sessionId)) return existing;
+    if (existing?.closed && !input.allowReopen && (!input.sessionId || input.sessionId === existing.sessionId)) return existing;
     if (existing && !existing.closed && (!input.sessionId || input.sessionId === existing.sessionId)) return existing;
+    const { allowReopen: _allowReopen, ...recordBase } = input;
     const next: TabActivityRecord = existing && !existing.closed && existing.state === 'finished' ? {
       ...existing, ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     } : {
-      ...input, state: 'unknown', reliableSignal: false, closed: false,
+      ...recordBase, state: 'unknown', reliableSignal: false, closed: false,
       updatedAt: NOW(), turnSequence: existing?.turnSequence,
       detail: 'Awaiting verified activity evidence',
     };

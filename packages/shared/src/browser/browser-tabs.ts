@@ -51,6 +51,12 @@ export interface WebTab {
   updatedAt: IsoTimestamp;
   /** Timestamp when the tab was intentionally closed, or null if open. */
   closedAt: IsoTimestamp | null;
+  /** Monotonic sequence assigned when closed into recently closed history, or null if open/evicted. */
+  closedSeq?: number | null;
+  /** Original pane ID where the tab lived when closed. */
+  closedPaneId?: string | null;
+  /** Original 0-based position within the pane when closed. */
+  closedPaneIndex?: number | null;
   /** Legacy receipt retained for migration compatibility; never used to control a renderer. */
   targetRef?: string | null;
   /** Ephemeral runtime state in the browser controller. */
@@ -520,6 +526,9 @@ export function isWebTab(value: unknown): value is WebTab {
   if (typeof tab.createdAt !== 'string' || Number.isNaN(Date.parse(tab.createdAt))) return false;
   if (typeof tab.updatedAt !== 'string' || Number.isNaN(Date.parse(tab.updatedAt))) return false;
   if (tab.closedAt !== null && (typeof tab.closedAt !== 'string' || Number.isNaN(Date.parse(tab.closedAt)))) return false;
+  if (tab.closedSeq !== undefined && tab.closedSeq !== null && (!Number.isSafeInteger(tab.closedSeq) || (tab.closedSeq as number) < 1)) return false;
+  if (tab.closedPaneId !== undefined && tab.closedPaneId !== null && (typeof tab.closedPaneId !== 'string' || tab.closedPaneId.length < 1 || tab.closedPaneId.length > 128)) return false;
+  if (tab.closedPaneIndex !== undefined && tab.closedPaneIndex !== null && (!Number.isSafeInteger(tab.closedPaneIndex) || (tab.closedPaneIndex as number) < 0)) return false;
   if (tab.targetRef !== undefined && tab.targetRef !== null && typeof tab.targetRef !== 'string') return false;
   if (tab.runtimeState !== undefined && !VALID_RUNTIME_STATES.has(tab.runtimeState as string)) return false;
   if (tab.cleanupRequired !== undefined && typeof tab.cleanupRequired !== 'boolean') return false;

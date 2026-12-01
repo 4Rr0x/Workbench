@@ -185,10 +185,22 @@ export class BrowserTabAdapter {
       return this.listTabs(workspaceId);
     });
   }
-  async closeTab(workspaceId: WorkspaceId, tabId: string, options?: { allowInactiveWorkspace?: boolean }): Promise<WebTab> {
+  async closeTab(
+    workspaceId: WorkspaceId,
+    tabId: string,
+    options?: {
+      allowInactiveWorkspace?: boolean;
+      closedSeq?: number | null;
+      closedPaneId?: string | null;
+      closedPaneIndex?: number | null;
+    },
+  ): Promise<WebTab> {
     return this.change(workspaceId, () => {
       const tab = this.tab(workspaceId, tabId), selected = tab.selected;
       tab.closedAt = tab.updatedAt = new Date().toISOString(); tab.selected = false; tab.runtimeState = 'closed';
+      if (options?.closedSeq !== undefined) tab.closedSeq = options.closedSeq;
+      if (options?.closedPaneId !== undefined) tab.closedPaneId = options.closedPaneId;
+      if (options?.closedPaneIndex !== undefined) tab.closedPaneIndex = options.closedPaneIndex;
       // Legacy ownership metadata is retained as inert migration data, never used to access a browser.
       if (tab.targetRef) tab.cleanupRequired = true;
       if (selected) {
@@ -197,6 +209,35 @@ export class BrowserTabAdapter {
       }
       return { ...tab };
     }, options);
+  }
+  async reopenTab(workspaceId: WorkspaceId, tabId: string): Promise<WebTab> {
+    return this.change(workspaceId, (markSelected) => {
+      const tab = this.tabs.get(tabId);
+      if (!tab || tab.workspaceId !== workspaceId || !tab.closedAt) {
+        throw new BrowserTabStoreError('not-found', 'Closed tab does not exist');
+      }
+      tab.closedAt = null;
+      tab.closedSeq = null;
+      tab.closedPaneId = null;
+      tab.closedPaneIndex = null;
+      tab.runtimeState = 'client-managed';
+      tab.updatedAt = new Date().toISOString();
+      this.select(workspaceId, tabId, markSelected);
+      return { ...tab };
+    });
+  }
+  async evictClosedHistory(workspaceId: WorkspaceId, tabIds: readonly string[]): Promise<void> {
+    if (tabIds.length === 0) return;
+    const evictSet = new Set(tabIds);
+    await this.change(workspaceId, () => {
+      for (const tab of this.tabs.values()) {
+        if (tab.workspaceId === workspaceId && tab.closedAt && evictSet.has(tab.id)) {
+          tab.closedSeq = null;
+          tab.closedPaneId = null;
+          tab.closedPaneIndex = null;
+        }
+      }
+    }, { allowInactiveWorkspace: true });
   }
   async clearWorkspaceSelection(workspaceId: WorkspaceId, options?: { allowInactiveWorkspace?: boolean }): Promise<void> {
     await this.change(workspaceId, () => { for (const tab of this.tabs.values()) if (tab.workspaceId === workspaceId && tab.selected) { tab.selected = false; tab.updatedAt = new Date().toISOString(); } }, options);

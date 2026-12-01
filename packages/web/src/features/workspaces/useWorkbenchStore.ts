@@ -74,7 +74,7 @@ export function useWorkbenchStore(transport: AgencyTransport, connection: AgentC
     setSynchronized(false);
     const types = [
       'agency.projects.list', 'agency.workspaces.list',
-      'agency.profiles.list', 'agency.browserProfiles.list', 'agency.sessions.list', 'agency.webTabs.list', 'agency.editorTabs.list', 'agency.notifications.list',
+      'agency.profiles.list', 'agency.browserProfiles.list', 'agency.sessions.list', 'agency.webTabs.list', 'agency.editorTabs.list', 'agency.closedTabs.list', 'agency.notifications.list',
     ] as const;
     types.forEach((type) => { void request({ type }).catch(() => { /* Preserve existing state. */ }); });
   }, [request, connection]);
@@ -162,6 +162,14 @@ export function useWorkbenchStore(transport: AgencyTransport, connection: AgentC
           ...old,
           editorTabs: workspaceId
             ? [...old.editorTabs.filter((tab) => tab.workspaceId !== workspaceId), ...message.tabs]
+            : message.tabs,
+        }));
+      } else if (message.type === 'agency.closedTabs.snapshot') {
+        const workspaceId = message.workspaceId ?? pending.current.get(message.requestId)?.workspaceId;
+        setData((old) => ({
+          ...old,
+          closedTabs: workspaceId
+            ? [...old.closedTabs.filter((tab) => tab.workspaceId !== workspaceId), ...message.tabs.filter((tab) => tab.workspaceId === workspaceId)]
             : message.tabs,
         }));
       } else if (message.type === 'agency.editorTab.opened' || message.type === 'agency.editorTab.updated' || message.type === 'agency.editorTab.closed') {
@@ -303,7 +311,13 @@ export function useWorkbenchStore(transport: AgencyTransport, connection: AgentC
           record(next, true);
           if (unconfirmedSessions.current.has(next.id)) unconfirmedSessions.current.set(next.id, next);
         }
-        setData((old) => ({ ...old, sessions: applySessionActivity(old.sessions, previous, message) }));
+        setData((old) => ({
+          ...old,
+          sessions: applySessionActivity(old.sessions, previous, message),
+          closedTabs: old.closedTabs.some((t) => t.sessionId === message.sessionId)
+            ? old.closedTabs.map((t) => (t.sessionId === message.sessionId ? { ...t, lifecycle: message.lifecycle } : t))
+            : old.closedTabs,
+        }));
       } else if (message.type === 'agency.error') {
         if (!message.requestId || !pending.current.has(message.requestId)) {
           if (message.workspaceId) {

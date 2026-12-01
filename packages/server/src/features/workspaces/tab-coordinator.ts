@@ -1,5 +1,5 @@
-import { assignCreatedTab, reconcileLayout } from '@anvilary/workbench-shared';
-import type { AgencyClientMessage, AgencyRuntimeSession, AgencyServerMessage, EditorTabClientMessage, WebTabClientMessage, WorkspaceId, WorkspacePaneLayout } from '@anvilary/workbench-shared';
+import { assignCreatedTab, DEFAULT_CLOSED_TAB_HISTORY_LIMIT, getPaneNodes, reconcileLayout, restoreReopenedTabLayout } from '@anvilary/workbench-shared';
+import type { AgencyClientMessage, AgencyRuntimeSession, AgencyServerMessage, EditorTabClientMessage, RecentlyClosedTab, WebTabClientMessage, WorkspaceId, WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { AgencyRuntimeError, type AgencySessionRuntime } from '../sessions/session-runtime.js';
 import type { AgencyWorkspaceStore } from './workspace-store.js';
 import { WorkspaceMutex } from './workspace-lock.js';
@@ -19,6 +19,8 @@ export class AgencyTabCoordinator {
   private lastNativeSnapshot: string | undefined;
   private lastBrowserSnapshot: string | undefined;
   private lastEditorSnapshot: string | undefined;
+  private lastClosedTabsSnapshot = JSON.stringify([]);
+  private closedSeqCounter: number | undefined;
 
   constructor(
     readonly native: AgencySessionRuntime,
@@ -144,6 +146,133 @@ export class AgencyTabCoordinator {
         this.lastEditorSnapshot = editorSnapshot;
       }
     }
+    const closedTabs = this.listClosedHistory();
+    const closedTabsSnapshot = JSON.stringify(closedTabs);
+    if (closedTabsSnapshot !== this.lastClosedTabsSnapshot) {
+      this.publish({ type: 'agency.closedTabs.snapshot', requestId: '', tabs: closedTabs });
+      this.lastClosedTabsSnapshot = closedTabsSnapshot;
+    }
+  }
+
+  private nextClosedSeq(): number {
+    if (this.closedSeqCounter === undefined) {
+      let maxSeq = 0;
+      for (const s of this.native.list()) {
+        if (s.tab?.closedSeq && s.tab.closedSeq > maxSeq) maxSeq = s.tab.closedSeq;
+      }
+      for (const t of this.browser.listTabs(undefined, { includeClosed: true })) {
+        if (t.closedSeq && t.closedSeq > maxSeq) maxSeq = t.closedSeq;
+      }
+      if (this.editor) {
+        for (const t of this.editor.listTabs(undefined, { includeClosed: true })) {
+          if (t.closedSeq && t.closedSeq > maxSeq) maxSeq = t.closedSeq;
+        }
+      }
+      this.closedSeqCounter = maxSeq;
+    }
+    this.closedSeqCounter += 1;
+    return this.closedSeqCounter;
+  }
+
+  private getPaneLocation(workspaceId: WorkspaceId, tabId: string): { paneId: string | null; paneIndex: number | null } {
+    const layout = this.reconcileLayout(workspaceId);
+    if (!layout) return { paneId: null, paneIndex: null };
+    for (const pane of getPaneNodes(layout.tree)) {
+      const index = pane.tabIds.indexOf(tabId);
+      if (index !== -1) return { paneId: pane.id, paneIndex: index };
+    }
+    return { paneId: layout.focusedPaneId ?? null, paneIndex: null };
+  }
+
+  private allocateClosedMeta(workspaceId: WorkspaceId, tabId: string): {
+    closedSeq: number;
+    closedPaneId: string | null;
+    closedPaneIndex: number | null;
+  } {
+    const loc = this.getPaneLocation(workspaceId, tabId);
+    return {
+      closedSeq: this.nextClosedSeq(),
+      closedPaneId: loc.paneId,
+      closedPaneIndex: loc.paneIndex,
+    };
+  }
+
+  listClosedHistory(workspaceId?: WorkspaceId): RecentlyClosedTab[] {
+    const entries: RecentlyClosedTab[] = [];
+    for (const s of this.native.list(workspaceId)) {
+      if (!s.tab?.current || !s.tab.closedAt || typeof s.tab.closedSeq !== 'number') continue;
+      if (this.isClosing(s.tab.id) || s.lifecycle === 'stopping') continue;
+      const ws = this.workspaces.getWorkspace(s.workspaceId);
+      entries.push({
+        tabId: s.tab.id,
+        workspaceId: s.workspaceId,
+        kind: s.kind,
+        title: s.tab.name ?? null,
+        ...(s.tab.terminalNumber !== undefined ? { terminalNumber: s.tab.terminalNumber } : {}),
+        order: s.tab.order,
+        paneId: s.tab.closedPaneId ?? null,
+        paneIndex: s.tab.closedPaneIndex ?? null,
+        closedAt: s.tab.closedAt,
+        closedSeq: s.tab.closedSeq,
+        sessionId: s.id,
+        terminalId: s.terminalId,
+        lifecycle: s.lifecycle,
+        profileId: s.profileId,
+        ...(typeof ws?.cwd === 'string' ? { cwd: ws.cwd } : {}),
+      });
+    }
+    for (const t of this.browser.listTabs(workspaceId, { includeClosed: true })) {
+      if (!t.closedAt || typeof t.closedSeq !== 'number') continue;
+      entries.push({
+        tabId: t.id,
+        workspaceId: t.workspaceId,
+        kind: 'web',
+        title: t.title,
+        order: t.order,
+        paneId: t.closedPaneId ?? null,
+        paneIndex: t.closedPaneIndex ?? null,
+        closedAt: t.closedAt,
+        closedSeq: t.closedSeq,
+        url: t.url,
+        provider: t.provider,
+      });
+    }
+    if (this.editor) {
+      for (const t of this.editor.listTabs(workspaceId, { includeClosed: true })) {
+        if (!t.closedAt || typeof t.closedSeq !== 'number') continue;
+        entries.push({
+          tabId: t.id,
+          workspaceId: t.workspaceId,
+          kind: 'editor',
+          title: t.title,
+          order: t.order,
+          paneId: t.closedPaneId ?? null,
+          paneIndex: t.closedPaneIndex ?? null,
+          closedAt: t.closedAt,
+          closedSeq: t.closedSeq,
+          filePath: t.filePath,
+        });
+      }
+    }
+    entries.sort((a, b) => b.closedSeq - a.closedSeq || b.closedAt.localeCompare(a.closedAt) || a.tabId.localeCompare(b.tabId));
+    return entries;
+  }
+
+  private async enforceClosedHistoryCap(workspaceId: WorkspaceId, limit = DEFAULT_CLOSED_TAB_HISTORY_LIMIT): Promise<void> {
+    const history = this.listClosedHistory(workspaceId);
+    if (history.length <= limit) return;
+    const overflow = history.slice(limit);
+    const nativeIds: string[] = [];
+    const webIds: string[] = [];
+    const editorIds: string[] = [];
+    for (const item of overflow) {
+      if (item.kind === 'web') webIds.push(item.tabId);
+      else if (item.kind === 'editor') editorIds.push(item.tabId);
+      else nativeIds.push(item.tabId);
+    }
+    if (nativeIds.length) await this.native.evictClosedHistory(workspaceId, nativeIds);
+    if (webIds.length) await this.browser.evictClosedHistory(workspaceId, webIds);
+    if (editorIds.length && this.editor) await this.editor.evictClosedHistory(workspaceId, editorIds);
   }
 
   /** Resolve a partial cross-store selection commit conservatively on startup. */
@@ -279,8 +408,14 @@ export class AgencyTabCoordinator {
       if (isEditor) {
         return this.mutations.runExclusive(message.workspaceId, async () => {
           try {
-            await this.editor!.closeTab(message.workspaceId, message.tabId);
+            const tab = await this.editor!.closeTab(
+              message.workspaceId,
+              message.tabId,
+              this.allocateClosedMeta(message.workspaceId, message.tabId),
+            );
+            this.publish({ type: 'agency.editorTab.changed', change: 'closed', workspaceId: message.workspaceId, tab });
             await this.selectFallback(message.workspaceId);
+            await this.enforceClosedHistoryCap(message.workspaceId);
           } finally {
             this.snapshot();
           }
@@ -290,21 +425,39 @@ export class AgencyTabCoordinator {
       const existing = this.inFlightCloses.get(message.tabId);
       if (existing) return existing;
 
-      const closePromise = (async () => {
+      return this.mutations.runExclusive(message.workspaceId, async () => {
         try {
-          // Phase 1: Brief setup under workspace lock (validates existence and switches selection immediately)
+          const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current && !s.tab.closedAt);
+          if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+          const closedMeta = this.allocateClosedMeta(message.workspaceId, message.tabId);
+          if (source.tab?.selected) {
+            await this.selectFallback(message.workspaceId, message.tabId);
+          }
+          await this.native.tabAction(message.workspaceId, message.tabId, 'close', closedMeta);
+          await this.selectFallback(message.workspaceId);
+          await this.enforceClosedHistoryCap(message.workspaceId);
+        } finally {
+          this.snapshot();
+        }
+      });
+    }
+
+    if (message.type === 'agency.tab.action' && message.action === 'terminate') {
+      const existing = this.inFlightCloses.get(message.tabId);
+      if (existing) return existing;
+
+      const terminatePromise = (async () => {
+        try {
           await this.mutations.runExclusive(message.workspaceId, async () => {
-            const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current && !s.tab.closedAt);
+            const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current);
             if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
-            if (source.tab?.selected) {
+            if (!source.tab?.closedAt && source.tab?.selected) {
               await this.selectFallback(message.workspaceId, message.tabId);
             }
           });
 
-          // Phase 2: Await process termination outside workspace lock
-          await this.native.tabAction(message.workspaceId, message.tabId, 'close');
+          await this.native.tabAction(message.workspaceId, message.tabId, 'terminate');
 
-          // Phase 3: Brief cleanup under workspace lock
           await this.mutations.runExclusive(message.workspaceId, async () => {
             try {
               await this.selectFallback(message.workspaceId);
@@ -317,8 +470,8 @@ export class AgencyTabCoordinator {
         }
       })();
 
-      this.inFlightCloses.set(message.tabId, closePromise);
-      return closePromise;
+      this.inFlightCloses.set(message.tabId, terminatePromise);
+      return terminatePromise;
     }
 
     return this.mutations.runExclusive(message.workspaceId, async () => {
@@ -352,6 +505,144 @@ export class AgencyTabCoordinator {
     });
   }
 
+  async reopenTab(message: Extract<AgencyClientMessage, { type: 'agency.tab.reopen' }>): Promise<{
+    workspaceId: WorkspaceId;
+    tabId: string | null;
+    kind?: 'terminal' | 'agent' | 'web' | 'editor';
+    paneId?: string | null;
+    paneIndex?: number | null;
+    layout?: WorkspacePaneLayout;
+  }> {
+    if (message.tabId) {
+      const terminating = this.inFlightCloses.get(message.tabId);
+      if (terminating) await terminating;
+    }
+
+    return this.mutations.runExclusive(message.workspaceId, async () => {
+      try {
+        const history = this.listClosedHistory(message.workspaceId);
+        let entry = message.tabId ? history.find(item => item.tabId === message.tabId) : history[0];
+        let kind: 'terminal' | 'agent' | 'web' | 'editor' | undefined = entry?.kind;
+        let targetTabId = entry?.tabId;
+        let originalOrder = entry?.order ?? 0;
+        let preferredPaneId: string | null = entry?.paneId ?? null;
+        let preferredPaneIndex: number | null = entry?.paneIndex ?? null;
+
+        if (!entry && message.tabId) {
+          const nativeClosed = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab?.current && s.tab?.closedAt !== null);
+          if (nativeClosed?.tab) {
+            kind = nativeClosed.kind;
+            targetTabId = nativeClosed.tab.id;
+            originalOrder = nativeClosed.tab.order;
+            preferredPaneId = nativeClosed.tab.closedPaneId ?? null;
+            preferredPaneIndex = nativeClosed.tab.closedPaneIndex ?? null;
+          } else {
+            const webClosed = this.browser.getTabState(message.tabId);
+            if (webClosed && webClosed.workspaceId === message.workspaceId && webClosed.closedAt !== null) {
+              kind = 'web';
+              targetTabId = webClosed.id;
+              originalOrder = webClosed.order;
+              preferredPaneId = webClosed.closedPaneId ?? null;
+              preferredPaneIndex = webClosed.closedPaneIndex ?? null;
+            } else {
+              const editorClosed = this.editor?.getTabState(message.tabId);
+              if (editorClosed && editorClosed.workspaceId === message.workspaceId && editorClosed.closedAt !== null) {
+                kind = 'editor';
+                targetTabId = editorClosed.id;
+                originalOrder = editorClosed.order;
+                preferredPaneId = editorClosed.closedPaneId ?? null;
+                preferredPaneIndex = editorClosed.closedPaneIndex ?? null;
+              }
+            }
+          }
+        }
+
+        if (!kind || !targetTabId) {
+          if (message.tabId) {
+            throw new AgencyRuntimeError('not-found', 'Closed tab does not exist');
+          }
+          return { workspaceId: message.workspaceId, tabId: null };
+        }
+        if (this.isClosing(targetTabId)) {
+          throw new AgencyRuntimeError('conflict', 'Tab termination is in progress');
+        }
+
+        let restoredTabId = targetTabId;
+        let alreadyOpenDuplicate = false;
+
+        if (kind === 'web') {
+          const reopened = await this.browser.reopenTab(message.workspaceId, targetTabId);
+          restoredTabId = reopened.id;
+          this.publish({ type: 'agency.webTab.changed', change: 'updated', workspaceId: message.workspaceId, tab: reopened });
+        } else if (kind === 'editor') {
+          if (!this.editor) throw new AgencyRuntimeError('not-found', 'Closed tab does not exist');
+          const reopened = await this.editor.reopenTab(message.workspaceId, targetTabId);
+          restoredTabId = reopened.id;
+          alreadyOpenDuplicate = reopened.id !== targetTabId;
+          this.publish({ type: 'agency.editorTab.changed', change: 'updated', workspaceId: message.workspaceId, tab: reopened });
+        } else {
+          await this.native.reopenTab(message.workspaceId, targetTabId);
+          await this.editor?.clearWorkspaceSelection(message.workspaceId);
+          await this.browser.clearWorkspaceSelection(message.workspaceId);
+        }
+
+        if (!alreadyOpenDuplicate) {
+          const allOtherOpen = [
+            ...this.openNative(message.workspaceId).map(s => ({ id: s.tab!.id, order: s.tab!.order })),
+            ...this.browser.listTabs(message.workspaceId).map(t => ({ id: t.id, order: t.order })),
+            ...(this.editor ? this.editor.listTabs(message.workspaceId).map(t => ({ id: t.id, order: t.order })) : []),
+          ].filter(item => item.id !== restoredTabId);
+          if (allOtherOpen.some(item => item.order === originalOrder)) {
+            const sortedOthers = allOtherOpen.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+            const insertAt = sortedOthers.filter(item => item.order < originalOrder).length;
+            const orderedIds = sortedOthers.map(item => item.id);
+            orderedIds.splice(insertAt, 0, restoredTabId);
+            await this.order(message.workspaceId, orderedIds);
+          }
+        }
+
+        let layout: WorkspacePaneLayout | undefined;
+        let finalPaneId = message.targetPaneId ?? preferredPaneId;
+        let finalPaneIndex = preferredPaneIndex;
+        if (this.layouts) {
+          const open = this.listOpenTabIds(message.workspaceId);
+          layout = await this.layouts.update(message.workspaceId, (current) => {
+            const reconciled = reconcileLayout(current, message.workspaceId, open);
+            if (alreadyOpenDuplicate) return reconciled;
+            return restoreReopenedTabLayout(
+              reconciled,
+              restoredTabId,
+              message.targetPaneId ?? preferredPaneId,
+              preferredPaneIndex,
+            );
+          });
+          // Broadcast session/tab snapshot BEFORE layout.changed so secondary clients already have the reopened tab in openTabIds.
+          this.snapshot();
+          this.publish({ type: 'agency.layout.changed', workspaceId: message.workspaceId, layout });
+          for (const pane of getPaneNodes(layout.tree)) {
+            const idx = pane.tabIds.indexOf(restoredTabId);
+            if (idx !== -1) {
+              finalPaneId = pane.id;
+              finalPaneIndex = idx;
+              break;
+            }
+          }
+        }
+
+        return {
+          workspaceId: message.workspaceId,
+          tabId: restoredTabId,
+          kind,
+          paneId: finalPaneId,
+          paneIndex: finalPaneIndex,
+          ...(layout ? { layout } : {}),
+        };
+      } finally {
+        this.snapshot();
+      }
+    });
+  }
+
   async webRequest(message: WebTabClientMessage) {
     const execute = async () => {
       try {
@@ -360,7 +651,10 @@ export class AgencyTabCoordinator {
               ...this.browser.listTabs(message.workspaceId).map(tab => tab.order),
               ...(this.editor ? this.editor.listTabs(message.workspaceId).map(tab => tab.order) : [])) + 1 }
           : message;
-        const response = await handleWebTabMessage(request, { adapter: this.browser, publish: this.publish });
+        const closedMeta = message.type === 'agency.webTab.close'
+          ? this.allocateClosedMeta(message.workspaceId, message.tabId)
+          : undefined;
+        const response = await handleWebTabMessage(request, { adapter: this.browser, publish: this.publish, closedMeta });
         if (message.type === 'agency.webTab.create' && response?.type === 'agency.webTab.created') {
           await this.placeCreatedTab(message.workspaceId, message.targetPaneId, response.tab.id);
         }
@@ -369,6 +663,7 @@ export class AgencyTabCoordinator {
         }
         if (message.type === 'agency.webTab.close' && response?.type !== 'agency.error') {
           await this.selectFallback(message.workspaceId);
+          await this.enforceClosedHistoryCap(message.workspaceId);
         }
         return response;
       } finally { if (message.type !== 'agency.webTabs.list') this.snapshot(); }
@@ -393,12 +688,16 @@ export class AgencyTabCoordinator {
               ) + 1,
             }
           : message;
-        const response = await handleEditorTabMessage(request, { adapter, publish: this.publish });
+        const closedMeta = message.type === 'agency.editorTab.close'
+          ? this.allocateClosedMeta(message.workspaceId, message.tabId)
+          : undefined;
+        const response = await handleEditorTabMessage(request, { adapter, publish: this.publish, closedMeta });
         if (message.type === 'agency.editorTab.open' && response?.type === 'agency.editorTab.opened') {
           await this.placeCreatedTab(message.workspaceId, message.targetPaneId, response.tab.id);
         }
         if (message.type === 'agency.editorTab.close' && response?.type !== 'agency.error') {
           await this.selectFallback(message.workspaceId);
+          await this.enforceClosedHistoryCap(message.workspaceId);
         }
         return response;
       } finally {
@@ -466,7 +765,17 @@ export class AgencyTabCoordinator {
         await this.activityCleanup?.closeTab?.(workspaceId, tabId);
       }
 
-      // 6. Verify zero blocking references BEFORE deleting persistent layout/activity metadata.
+      // 6. Evict closed-tab history metadata belonging to the deleted workspace.
+      const remainingClosedNative = this.native.list(workspaceId).filter(s => s.tab?.closedAt && s.tab.closedSeq != null).map(s => s.tab!.id);
+      if (remainingClosedNative.length) await this.native.evictClosedHistory(workspaceId, remainingClosedNative);
+      const remainingClosedWeb = this.browser.listTabs(workspaceId, { includeClosed: true }).filter(t => t.closedAt && t.closedSeq != null).map(t => t.id);
+      if (remainingClosedWeb.length) await this.browser.evictClosedHistory(workspaceId, remainingClosedWeb);
+      if (this.editor) {
+        const remainingClosedEditor = this.editor.listTabs(workspaceId, { includeClosed: true }).filter(t => t.closedAt && t.closedSeq != null).map(t => t.id);
+        if (remainingClosedEditor.length) await this.editor.evictClosedHistory(workspaceId, remainingClosedEditor);
+      }
+
+      // 7. Verify zero blocking references BEFORE deleting persistent layout/activity metadata.
       if (this.native.hasWorkspaceReferences(workspaceId)) {
         throw new AgencyRuntimeError('conflict', 'Native session references remain; workspace deletion aborted');
       }

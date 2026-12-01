@@ -571,3 +571,24 @@ export function assignCreatedTab(layout: WorkspacePaneLayout, targetPaneId: stri
     updatedAt: new Date(Math.max(Date.now(), Date.parse(layout.updatedAt) + 1)).toISOString(),
   };
 }
+
+/** Restore a reopened tab back to its preferred pane and index, clamping safely if panes changed. */
+export function restoreReopenedTabLayout(
+  layout: WorkspacePaneLayout,
+  tabId: string,
+  preferredPaneId?: string | null,
+  preferredIndex?: number | null,
+): WorkspacePaneLayout {
+  const target = (preferredPaneId ? findPaneNode(layout.tree, preferredPaneId) : null)
+    ?? findPaneNode(layout.tree, layout.focusedPaneId)
+    ?? getPaneNodes(layout.tree)[0]!;
+  const safeIndex = preferredIndex !== undefined && preferredIndex !== null && Number.isSafeInteger(preferredIndex) && preferredIndex >= 0
+    ? Math.min(preferredIndex, target.tabIds.filter((id) => id !== tabId).length)
+    : undefined;
+  return {
+    ...layout,
+    tree: moveTabBetweenPanes(layout.tree, tabId, target.id, safeIndex),
+    focusedPaneId: target.id,
+    updatedAt: new Date(Math.max(Date.now(), Date.parse(layout.updatedAt) + 1)).toISOString(),
+  };
+}

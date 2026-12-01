@@ -62,7 +62,7 @@ export function compactClosedWebTabs(
   const prunableByWorkspace = new Map<string, WebTab[]>();
   for (const tab of tabs) {
     if (!tab.closedAt) continue;
-    if (tab.cleanupRequired === true) continue;
+    if (tab.cleanupRequired === true || typeof tab.closedSeq === 'number') continue;
     const ts = closedAtMs(tab);
     if (ts === null) continue;
     if (now - ts <= dedupeWindowMs) continue;
@@ -128,6 +128,9 @@ export function sanitizeForDurableStorage(tab: WebTab): WebTab {
     createdAt: tab.createdAt,
     updatedAt: tab.updatedAt,
     closedAt: tab.closedAt,
+    ...(tab.closedSeq !== undefined ? { closedSeq: tab.closedSeq } : {}),
+    ...(tab.closedPaneId !== undefined ? { closedPaneId: tab.closedPaneId } : {}),
+    ...(tab.closedPaneIndex !== undefined ? { closedPaneIndex: tab.closedPaneIndex } : {}),
     targetRef: tab.targetRef ?? null,
     cleanupRequired: tab.cleanupRequired,
     launchId: tab.launchId,
