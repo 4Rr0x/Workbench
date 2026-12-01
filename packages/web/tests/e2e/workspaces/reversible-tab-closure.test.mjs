@@ -417,6 +417,8 @@ test('Chrome-style reversible tab closure: immediate close, Ctrl+W/Ctrl+T/Ctrl+S
   assert.equal(restoredNames[2].includes('Exited C'), true, 'Expected Exited C third, got: ' + JSON.stringify(restoredNames));
 
   // 6. Inline rename blocks Ctrl+W / Ctrl+T / Ctrl+Shift+T
+  await page.waitForTimeout(50);
+  await page.getByRole('tab', { name: /Shell A/ }).focus();
   await page.getByRole('tab', { name: /Shell A/ }).press('F2');
   await page.locator('.wb-tab-name-input').waitFor();
   const countBeforeRenameShortcut = await page.evaluate(() => window.sent.length);
@@ -635,3 +637,146 @@ test('Rapid consecutive Ctrl+Shift+T / Ctrl+T, focus contexts (terminal, editor,
   assert.deepEqual(errors, []);
 });
 
+test('Detached running terminals history menu X button renders without overlap, clipping, or accidental reopen across themes and viewport sizes', { timeout: 60000 }, async (t) => {
+  const executablePath = browserExecutable();
+  if (!executablePath) {
+    t.skip('Chromium is not installed');
+    return;
+  }
+
+  const styledFixture = `
+import './src/styles.css';
+import './src/app/workbench.css';
+${fixture}
+`;
+
+  const bundle = await build({
+    stdin: { contents: styledFixture, loader: 'tsx', resolveDir: WEB_ROOT },
+    bundle: true,
+    write: false,
+    outdir: WEB_ROOT + '/.test-out',
+    format: 'esm',
+    jsx: 'automatic',
+    loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' },
+    logLevel: 'silent',
+  });
+  const jsFile = bundle.outputFiles.find((f) => f.path.endsWith('.js'));
+  const cssFile = bundle.outputFiles.find((f) => f.path.endsWith('.css'));
+  assert.ok(jsFile && cssFile, 'esbuild must emit JS and CSS bundles');
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/bundle.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end(jsFile.text);
+      return;
+    }
+    if (url.pathname === '/bundle.css') {
+      res.setHeader('Content-Type', 'text/css');
+      res.end(cssFile.text);
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<!doctype html><html data-theme="dark"><head><link rel="stylesheet" href="/bundle.css"></head><body><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  await page.goto('http://127.0.0.1:' + server.address().port);
+  await page.waitForFunction(() => window.terminals?.length === 1);
+
+  // Close Shell A (stays in closedTabs) and seed an evicted detached running terminal
+  await page.getByRole('button', { name: 'Close Shell A', exact: true }).click();
+  await page.waitForFunction(() => window.getClosedHistoryCount() === 1);
+  await page.evaluate(() => window.seedEvictedRunningSession());
+  await page.locator('[data-closed-tabs-trigger]').click();
+  await page.locator('.wb-closed-tabs-section-label').waitFor();
+
+  const assertGeometry = async (label) => {
+    const diag = await page.evaluate(() => {
+      const menu = document.querySelector('.wb-pane-menu');
+      const menuRect = menu.getBoundingClientRect();
+      const rows = [...document.querySelectorAll('.wb-closed-tab-row')].map((row) => {
+        const reopen = row.querySelector('.wb-closed-tab-reopen');
+        const term = row.querySelector('.wb-closed-tab-terminate');
+        const title = row.querySelector('.agency-dropdown-label');
+        const badge = row.querySelector('.wb-closed-tab-badge');
+        const cs = term ? getComputedStyle(term) : null;
+        return {
+          rowRect: row.getBoundingClientRect(),
+          reopenRect: reopen.getBoundingClientRect(),
+          titleRect: title.getBoundingClientRect(),
+          badgeRect: badge?.getBoundingClientRect() ?? null,
+          termRect: term?.getBoundingClientRect() ?? null,
+          termTitle: term?.getAttribute('title') ?? null,
+          termAriaLabel: term?.getAttribute('aria-label') ?? null,
+          termDisplay: cs?.display ?? null,
+          termPadding: cs?.padding ?? null,
+        };
+      });
+      return { menuRect, rows };
+    });
+
+    assert.equal(diag.rows.length, 2, `${label}: expected closed row + evicted detached row`);
+    for (const r of diag.rows) {
+      assert.ok(r.termRect, `${label}: expected terminate button in detached row`);
+      assert.ok(r.reopenRect.width > 80, `${label}: reopen button squashed (${r.reopenRect.width})`);
+      assert.equal(Math.round(r.termRect.width), 24, `${label}: terminate width must be 24px`);
+      assert.equal(Math.round(r.termRect.height), 24, `${label}: terminate height must be 24px`);
+      assert.equal(r.termPadding, '0px', `${label}: terminate padding must not inherit menu button padding`);
+      assert.ok(r.termDisplay === 'inline-flex' || r.termDisplay === 'flex', `${label}: terminate display must stay flex (${r.termDisplay})`);
+      assert.ok(r.reopenRect.right <= r.termRect.left, `${label}: reopen must not overlap terminate`);
+      assert.ok(r.termRect.right <= diag.menuRect.right, `${label}: terminate clipped past menu right edge`);
+      assert.ok(r.termRect.top >= r.rowRect.top && r.termRect.bottom <= r.rowRect.bottom, `${label}: terminate vertically misaligned`);
+      assert.ok(r.termTitle && r.termTitle.startsWith('Terminate '), `${label}: missing tooltip`);
+      assert.equal(r.termAriaLabel, r.termTitle, `${label}: aria-label must match tooltip`);
+      if (r.badgeRect) {
+        assert.ok(r.titleRect.right <= r.badgeRect.left, `${label}: title overlaps badge`);
+      }
+    }
+  };
+
+  await assertGeometry('dark-1280');
+
+  // Verify hover changes background cleanly on terminate button
+  const detachedBtn = page.locator('[data-terminate-detached="66666666-6666-4666-8666-666666666666"]');
+  const bgBeforeHover = await detachedBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await detachedBtn.hover();
+  await page.waitForTimeout(150);
+  const bgOnHover = await detachedBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.notEqual(bgOnHover, bgBeforeHover, 'hover state must update terminate button background');
+
+  // Verify light theme and narrow viewport layout
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await page.setViewportSize({ width: 360, height: 540 });
+  await page.waitForTimeout(80);
+  await assertGeometry('light-360');
+
+  // Verify keyboard navigation reaches X terminate button inside the menu and activates without reopening
+  await page.evaluate(() => { window.sent = []; });
+  const closedTermBtn = page.locator(`[data-terminate-closed="${TAB_A}"]`);
+  for (let i = 0; i < 6; i += 1) {
+    if (await closedTermBtn.evaluate((el) => document.activeElement === el)) break;
+    await page.keyboard.press('ArrowDown');
+  }
+  assert.equal(await closedTermBtn.evaluate((el) => document.activeElement === el), true, 'ArrowDown must reach X terminate button');
+  await page.keyboard.press('Enter');
+  await closedTermBtn.waitFor({ state: 'detached' });
+
+  // Verify clicking X terminates without reopening
+  await page.evaluate(() => { window.sent = []; });
+  await detachedBtn.click();
+  await detachedBtn.waitFor({ state: 'detached' });
+  const sent = await page.evaluate(() => window.sent.map((m) => `${m.type}:${m.action || ''}`));
+  assert.equal(sent.includes('agency.tab.reopen:'), false, 'clicking X must not reopen the terminal');
+  assert.equal(sent.includes('agency.tab.action:terminate'), true, 'clicking X must emit explicit terminate');
+
+  assert.deepEqual(errors, []);
+});
