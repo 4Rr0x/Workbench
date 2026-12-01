@@ -404,4 +404,60 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
     heapDeltaBytes: after.usedSize - before.usedSize, maxFrameMs: Math.round(maxFrameMs),
   });
 
+  // Test OSC 52 clipboard sequence (BEL & ST terminated, UTF-8) + inactive-tab / query / malformed / replay guards
+  await page.getByRole('tab', { name: /Codex CLI B/i }).click();
+  const agyPayload = 'AGY summary · 🚀\n```ts\nconst ok = true;\n```';
+  const agyB64 = Buffer.from(agyPayload, 'utf8').toString('base64');
+  // Inactive background tab (term-a while term-b is active) must not clobber clipboard
+  await page.evaluate((b64) => {
+    window.clipboardStore = '';
+    window.clipboardCalls = [];
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-a',
+      data: '\x1b]52;c;' + b64 + '\x07',
+    });
+  }, agyB64);
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.clipboardStore), '', 'inactive background terminal must not overwrite clipboard');
+
+  await page.evaluate((b64) => {
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + b64 + '\x07',
+    });
+  }, agyB64);
+  await page.waitForFunction(() => window.clipboardStore.includes('AGY summary'));
+  assert.equal(await page.evaluate(() => window.clipboardStore), agyPayload);
+  await page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback').waitFor({ state: 'visible' });
+
+  // ST terminator (\x1b\\) and primary+clipboard target ('cp;')
+  const agyPayload2 = 'Second copy · 日本語';
+  const agyB64_2 = Buffer.from(agyPayload2, 'utf8').toString('base64');
+  await page.evaluate((b64) => {
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-b',
+      data: '\x1b]52;cp;' + b64 + '\x1b\\',
+    });
+  }, agyB64_2);
+  await page.waitForFunction(() => window.clipboardStore.includes('Second copy'));
+  assert.equal(await page.evaluate(() => window.clipboardStore), agyPayload2);
+
+  // Query ('?'), malformed base64, and terminal.replay must NOT overwrite clipboard
+  await page.evaluate(() => {
+    window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;?\x07' });
+    window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;***not-base64***\x07' });
+    window.emit({
+      type: 'terminal.replay',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + btoa('stale replay clipboard') + '\x07',
+      offset: 10000,
+      reset: true,
+    });
+  });
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.clipboardStore), agyPayload2);
+
 });

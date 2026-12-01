@@ -6,7 +6,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Terminal } from '@xterm/xterm';
 import { TerminalOutput } from './terminal-output.js';
 import type { TerminalId } from '@anvilary/workbench-shared';
-import { readClipboard } from '../../shared/lib/clipboard.js';
+import { readClipboard, writeClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
 import { t } from '../../i18n/index.js';
@@ -644,6 +644,41 @@ export function TerminalView({
       if (status !== 'open') clipboard.invalidate();
     });
 
+    // Support OSC 52 clipboard writes (used by AGY /copy and terminal TUI tools).
+    // Ignore history replay and inactive background tabs so switching/reopening never overwrites the clipboard.
+    const MAX_OSC52_BASE64_LENGTH = 8 * 1024 * 1024;
+    const osc52Disposable = terminal.parser.registerOscHandler(52, (data) => {
+      const sep = data.indexOf(';');
+      if (sep === -1) return false;
+      const selectionTarget = data.slice(0, sep);
+      if (selectionTarget !== '' && !/^[cpsq0-7]+$/i.test(selectionTarget)) return false;
+      if (restoringReplay.current || !activeRef.current) return true;
+      if (selectionTarget !== '' && !/[cp]/i.test(selectionTarget)) return true;
+
+      const payload = data.slice(sep + 1);
+      if (!payload || payload === '?') return true;
+      const compact = payload.replace(/[\r\n\t ]+/g, '');
+      if (!compact || compact.length > MAX_OSC52_BASE64_LENGTH) return true;
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) return true;
+      const padded = compact + '='.repeat((4 - (compact.length % 4)) % 4);
+      let decoded: string;
+      try {
+        const binary = atob(padded);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      } catch {
+        return true;
+      }
+      if (!decoded) return true;
+      void writeClipboard(decoded, connection.isRemoteClient?.() ?? false).then((ok) => {
+        notify(ok ? 'copied' : 'clipboardUnavailable', ok ? 'success' : 'error');
+      });
+      return true;
+    });
+
     // Teclas del usuario -> pty. Input isolation: keyboard-origin data (keys, IME, paste on the
     // xterm textarea) is forwarded only while this terminal owns the keyboard; protocol replies
     // and programmatic input are not keyboard input and pass untouched (see terminal-input-gate.ts).
@@ -881,6 +916,7 @@ export function TerminalView({
       scrollSub.dispose();
       bufferSub.dispose();
       dataSubscription.dispose();
+      osc52Disposable.dispose();
       if (gestureTarget !== null) {
         for (const name of KEYBOARD_GESTURE_EVENTS) gestureTarget.removeEventListener(name, markKeyboardGesture, true);
       }
