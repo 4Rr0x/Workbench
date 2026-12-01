@@ -8,11 +8,11 @@ import { workbenchEnv } from '../../../../packages/shared/src/workbench-env.mjs'
  * interaction protection) is owned by the BrowserViewController.
  */
 
-import { DEFAULT_BROWSER_PROFILE_ID, otherUrl, externalUrl, targetWebProvider, isSameSite, authenticationUrl, decideWindowOpen, getBrowserZoomAction, isLocalOrPrivateHost, isWorkbenchBackendUrl } from '../../policy.mjs';
+import { DEFAULT_BROWSER_PROFILE_ID, otherUrl, externalUrl, targetWebProvider, isSameSite, authenticationUrl, decideWindowOpen, getBrowserRefreshAction, getBrowserZoomAction, isLocalOrPrivateHost, isWorkbenchBackendUrl } from '../../policy.mjs';
 import { isOAuthLoopbackCallback, createOAuthLoopbackGate } from '../security/oauth-loopback.mjs';
 import { applyWebContentsZoom } from './zoom-controller.mjs';
 import { navigationAllowed, isProviderFileDeliveryUrl } from './provider-policy.mjs';
-import { markProtectionReason } from './view-state.mjs';
+import { markProtectionReason, reloadBrowserWebContents } from './view-state.mjs';
 
 export function createNavigationGuard({
   electron, win, send, backend, secure, isWebAuthnEnabled, webauthnPreload, state,
@@ -75,7 +75,8 @@ export function createNavigationGuard({
   }
 
   function guard(contents, provider = 'chatgpt', allowPopup = true) {
-    const getTabId = () => [...views.entries()].find(([, v]) => v.webContents === contents)?.[0] || popupOwners.get(contents);
+    const getOwnedViewTabId = () => [...views.entries()].find(([, v]) => v.webContents === contents)?.[0];
+    const getTabId = () => getOwnedViewTabId() || popupOwners.get(contents);
     const isAuthFlow = () => isContentsInAuthFlow(contents, provider);
     const handleFileDelivery = (event, url) => {
       if (typeof url === 'string' && url.startsWith('blob:')) {
@@ -299,26 +300,42 @@ export function createNavigationGuard({
       markProtectionReason(state, id, 'interaction');
     }
     contents.on('before-mouse-event', (_event, mouse) => {
-      if (mouse.type === 'mouseDown') protectInteraction(getTabId());
+      if (mouse.type === 'mouseDown') {
+        protectInteraction(getTabId());
+        desktopShortcut.reset?.();
+      }
     });
+    contents.on('blur', () => desktopShortcut.reset?.());
+    contents.on('destroyed', () => desktopShortcut.reset?.());
     contents.on('before-input-event', (event, input) => {
       const id = getTabId();
+      const viewTabId = getOwnedViewTabId();
       if (input.type === 'keyDown' && (input.control || input.meta) && input.key.toLowerCase() === 'f') {
+        desktopShortcut.reset?.();
         event.preventDefault();
         send({ type: 'open-find-in-page', id });
         return;
       }
       if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'l') {
+        desktopShortcut.reset?.();
         event.preventDefault(); send({ type: 'address-shortcut', id }); return;
+      }
+      const refreshAction = getBrowserRefreshAction(input);
+      if (refreshAction && viewTabId) {
+        desktopShortcut.reset?.();
+        event.preventDefault();
+        reloadBrowserWebContents(state, viewTabId, contents, refreshAction);
+        return;
       }
       const zoomAction = getBrowserZoomAction(input);
       if (zoomAction && id) {
+        desktopShortcut.reset?.();
         event.preventDefault();
         applyBrowserZoom(id, contents, zoomAction);
         return;
       }
       if (input.type === 'keyDown') protectInteraction(id);
-      desktopShortcut(event, input);
+      if (viewTabId) desktopShortcut(event, input, { source: 'view', sourceId: contents.id });
     });
     contents.on('found-in-page', (_event, result) => {
       const id = getTabId();

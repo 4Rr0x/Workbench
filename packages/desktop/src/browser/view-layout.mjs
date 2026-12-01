@@ -63,11 +63,21 @@ export function createViewLayout({ win, send, state }) {
       lastAccessedAt.set(item.id, Date.now());
     }
 
+    const hadFocusedChild = focusChanged && [...attachedViews.values()].some(
+      (v) => !v.webContents.isDestroyed() && typeof v.webContents.isFocused === 'function' && v.webContents.isFocused(),
+    );
+    const restoreWindowFocus = () => {
+      if (hadFocusedChild && windowPresenting() && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed() && typeof win.webContents.focus === 'function') {
+        win.webContents.focus();
+      }
+    };
+
     // A minimized or hidden window must not keep attached renderers unthrottled:
     // hideAll detaches them and turns background throttling back on. The shell gets a
     // fresh layout on restore or show, which reattaches and unthrottles them.
     if (!windowPresenting() || targetViews.length === 0) {
       hideAll();
+      restoreWindowFocus();
       return;
     }
 
@@ -118,6 +128,8 @@ export function createViewLayout({ win, send, state }) {
           focusedView.webContents.focus();
         }
       }
+    } else {
+      restoreWindowFocus();
     }
   }
 

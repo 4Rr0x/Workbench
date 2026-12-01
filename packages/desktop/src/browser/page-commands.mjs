@@ -5,10 +5,11 @@ import { workbenchEnv } from '../../../../packages/shared/src/workbench-env.mjs'
  */
 
 import { otherUrl, externalUrl, targetWebProvider, authenticationUrl } from '../../policy.mjs';
+import { reloadBrowserWebContents } from './view-state.mjs';
 
 export function createPageCommands({ electron, clipboard, state, guard, send }) {
   const { shell } = electron || {};
-  const { views, providers, failures, lastAccessedAt, authEntryUrls, findRequests } = state;
+  const { views, providers, lastAccessedAt, authEntryUrls, findRequests } = state;
   const { isContentsInAuthFlow, tryOpenOAuthLoopback, openExternal, applyBrowserZoom } = guard;
 
   function browserAction(command) {
@@ -30,9 +31,8 @@ export function createPageCommands({ electron, clipboard, state, guard, send }) 
         else contents.goForward();
       }
     }
-    if (command.action === 'reload') {
-      failures.delete(command.id);
-      contents.reload();
+    if (command.action === 'reload' || command.action === 'reload-ignoring-cache') {
+      reloadBrowserWebContents(state, command.id, contents, command.action);
     }
     if (command.action === 'copy-url') clipboard.writeText(contents.getURL());
     if (command.action === 'copy-link' && typeof command.url === 'string') clipboard.writeText(command.url);

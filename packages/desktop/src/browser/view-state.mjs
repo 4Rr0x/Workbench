@@ -62,3 +62,16 @@ export function clearProtectionReason(state, id, reason) {
 export function clearProtectionReasons(state, id) {
   state.protectionSince.delete(id);
 }
+
+/** Reloads an embedded browser WebContents (optionally bypassing HTTP cache). */
+export function reloadBrowserWebContents(state, id, contents, action) {
+  if (!contents || contents.isDestroyed()) return false;
+  state.failures?.delete(id);
+  state.lastAccessedAt?.set(id, Date.now());
+  if (action === 'reload-ignoring-cache' && typeof contents.reloadIgnoringCache === 'function') {
+    contents.reloadIgnoringCache();
+  } else {
+    contents.reload();
+  }
+  return true;
+}

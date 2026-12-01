@@ -94,10 +94,12 @@ export function NativeBrowserView({
     const unsubscribe = bridge.subscribe((state) => {
       if (state.id !== id) return;
       if (state.type === 'ready') {
+        setError('');
         setIsPageReady(true);
         setRestoring(false);
       }
       if (state.type === 'loading') {
+        setError('');
         setIsPageReady(false);
       }
       if (state.type === 'restoring') {
@@ -175,6 +177,25 @@ export function NativeBrowserView({
         setFindOpen(true);
       }
     };
+    const onRefresh = (e: Event) => {
+      const custom = e as CustomEvent<{ id?: string; action?: 'reload' | 'reload-ignoring-cache' }>;
+      if (custom.detail?.id !== id) return;
+      e.preventDefault();
+      const action = custom.detail?.action === 'reload-ignoring-cache' ? 'reload-ignoring-cache' : 'reload';
+      if (!window.workbench || !supported) return;
+      if (error) {
+        setError('');
+        void window.workbench.command({
+          type: 'open',
+          id,
+          url: url.current,
+          provider: tab.provider ?? nativeWebProvider(url.current),
+          profileId,
+        });
+      } else {
+        void window.workbench.command({ type: 'browser-action', id, action });
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         if (nativeLayoutCoordinator.isViewing(id) || host.current?.contains(document.activeElement)) {
@@ -184,12 +205,14 @@ export function NativeBrowserView({
       }
     };
     window.addEventListener('workbench:open-find-in-page', onOpenFind);
+    window.addEventListener('workbench:browser-refresh', onRefresh);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('workbench:open-find-in-page', onOpenFind);
+      window.removeEventListener('workbench:browser-refresh', onRefresh);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [id]);
+  }, [id, error, profileId, supported, tab.provider]);
 
   return (
     <div className="wb-browser-pane">

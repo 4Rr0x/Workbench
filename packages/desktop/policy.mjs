@@ -129,6 +129,25 @@ export function getBrowserZoomAction(input) {
   return null;
 }
 
+export function getBrowserRefreshAction(input) {
+  const hasAltGr = Array.isArray(input?.modifiers) && input.modifiers.some((m) => typeof m === 'string' && m.toLowerCase() === 'altgraph');
+  if (!input || input.type !== 'keyDown' || input.isAutoRepeat || input.alt || hasAltGr) return null;
+  const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
+  const code = typeof input.code === 'string' ? input.code : '';
+  const isF5 = key === 'f5' || code === 'F5';
+  const primaryMod = (input.control && !input.meta) || (process.platform === 'darwin' && input.meta && !input.control);
+  if (isF5 && !input.control && !input.meta && !input.shift) {
+    return 'reload';
+  }
+  if (isF5 && primaryMod && !input.shift) {
+    return 'reload-ignoring-cache';
+  }
+  if (key === 'r' && primaryMod) {
+    return input.shift ? 'reload-ignoring-cache' : 'reload';
+  }
+  return null;
+}
+
 export function isSameSite(url1, url2) {
   if (typeof url1 !== 'string' || typeof url2 !== 'string') return false;
   try {
@@ -620,7 +639,7 @@ export function validCommand(value, options = {}) {
     return isValidBrowserProfileId(value.profileId) && value.profileId !== DEFAULT_BROWSER_PROFILE_ID;
   }
   if (value.type === 'browser-action') {
-    const actions = ['back', 'forward', 'reload', 'copy-url', 'copy-selection', 'open-page', 'zoom-in', 'zoom-out', 'zoom-reset'];
+    const actions = ['back', 'forward', 'reload', 'reload-ignoring-cache', 'copy-url', 'copy-selection', 'open-page', 'zoom-in', 'zoom-out', 'zoom-reset'];
     if (exact(value, ['type', 'id', 'action'])) return UUID.test(value.id) && actions.includes(value.action);
     if (exact(value, ['type', 'id', 'action', 'word'])) {
       return value.action === 'replace-misspelling' && UUID.test(value.id) && typeof value.word === 'string' && value.word.length <= 256 && !/[\r\n\0]/.test(value.word);

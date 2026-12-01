@@ -24,6 +24,7 @@ import { usePaneInspection } from '../panes/usePaneInspection.js';
 import type { useWorkbenchStore } from './useWorkbenchStore.js';
 import { editorDraftStore } from '../editor/editorDraftStore.js';
 import { BannerNotice } from '../../shared/ui/BannerNotice.js';
+import { useBrowserRefreshShortcuts } from '../browser/useBrowserRefreshShortcuts.js';
 import { useBrowserZoomShortcuts } from '../browser/useBrowserZoomShortcuts.js';
 import { useNativeWebTabLinks } from '../browser/useNativeWebTabLinks.js';
 import { resolveBrowserTabTarget } from './workspace-tab-helpers.js';
@@ -521,6 +522,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   }, selecting);
 
   useBrowserZoomShortcuts({ layoutRef, tabs, enabled: activeWorkspace });
+  useBrowserRefreshShortcuts({ layoutRef, tabs, enabled: activeWorkspace });
 
   const completeCreation = useCallback(
     (response: Awaited<ReturnType<Props['request']>>, targetPaneId: string) => {
