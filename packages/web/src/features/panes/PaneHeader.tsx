@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
+import { getActionShortcutLabel, useResolvedShortcuts } from '../settings/shortcut-registry.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 import { PaneMenu } from './PaneMenu.js';
 import { PaneGrip } from './PaneMovement.js';
@@ -156,6 +157,15 @@ export function PaneHeader({
   const closedIds = new Set(closedTabs.map((item) => item.tabId));
   const orphanedDetached = detachedSessions.filter((s) => s.tab?.id && !closedIds.has(s.tab.id));
   const hasDetachedRunning = detachedSessions.length > 0;
+  const resolvedShortcuts = useResolvedShortcuts();
+  const newTerminalHint = getActionShortcutLabel('tabs.newTerminal', resolvedShortcuts);
+  const newBrowserHint = getActionShortcutLabel('tabs.newBrowser', resolvedShortcuts);
+  const reopenHint = getActionShortcutLabel('tabs.reopenClosed', resolvedShortcuts);
+  const closeTabHint = getActionShortcutLabel('tabs.close', resolvedShortcuts);
+  const splitVHint = getActionShortcutLabel('panes.splitVertical', resolvedShortcuts);
+  const splitHHint = getActionShortcutLabel('panes.splitHorizontal', resolvedShortcuts);
+  const maxHint = getActionShortcutLabel('panes.toggleMaximize', resolvedShortcuts);
+  const closePaneHint = getActionShortcutLabel('panes.close', resolvedShortcuts);
   const isSelectedLiveNative =
     selectedTab?.kind === 'native' && ['starting', 'running', 'stopping'].includes(selectedTab.session.lifecycle);
 
@@ -446,7 +456,8 @@ export function PaneHeader({
               onClose={() => setMenuOpen(false)}
             >
               <button type="button" role="menuitem" onClick={() => choose('terminal')}>
-                {t('agency.tabs.newTerminal')}
+                <span className="agency-dropdown-label">{t('agency.tabs.newTerminal')}</span>
+                {newTerminalHint && <span className="wb-menu-shortcut">{newTerminalHint}</span>}
               </button>
               <button
                 type="button"
@@ -457,7 +468,8 @@ export function PaneHeader({
                   onAddWebTabClick();
                 }}
               >
-                {t('agency.web.newTab')}
+                <span className="agency-dropdown-label">{t('agency.web.newTab')}</span>
+                {newBrowserHint && <span className="wb-menu-shortcut">{newBrowserHint}</span>}
               </button>
               <button
                 type="button"
@@ -510,6 +522,7 @@ export function PaneHeader({
                     }}
                   >
                     <span className="agency-dropdown-label">{t('agency.tabs.reopenClosed')}</span>
+                    {reopenHint && <span className="wb-menu-shortcut">{reopenHint}</span>}
                   </button>
                 )}
                 {closedTabs.length === 0 && orphanedDetached.length === 0 && (
@@ -631,7 +644,8 @@ export function PaneHeader({
                 onCloseTab(target);
               }}
             >
-              {t('agency.tabs.closeNamed', { name: getWorkspaceTabDisplayName(contextMenuTab, profiles) })}
+              <span className="agency-dropdown-label">{t('agency.tabs.closeNamed', { name: getWorkspaceTabDisplayName(contextMenuTab, profiles) })}</span>
+              {closeTabHint && <span className="wb-menu-shortcut">{closeTabHint}</span>}
             </button>
             {contextMenuTab.kind === 'native' &&
               ['starting', 'running', 'stopping'].includes(contextMenuTab.session.lifecycle) &&
@@ -663,7 +677,7 @@ export function PaneHeader({
           type="button"
           className={`wb-pane-action-button wb-pane-expand-button${isMaximized ? ' active' : ''}`}
           data-pane-expand
-          title={isMaximized ? t('agency.splits.collapsePane') : t('agency.splits.expandPane')}
+          title={(isMaximized ? t('agency.splits.collapsePane') : t('agency.splits.expandPane')) + (maxHint ? ` (${maxHint})` : '')}
           aria-label={isMaximized ? t('agency.splits.collapsePane') : t('agency.splits.expandPane')}
           aria-pressed={isMaximized}
           disabled={!canToggleMaximize || !online}
@@ -736,6 +750,7 @@ export function PaneHeader({
               }}
             >
               <span className="agency-dropdown-label">{t('agency.splits.splitVertically')}</span>
+              {splitVHint && <span className="wb-menu-shortcut">{splitVHint}</span>}
             </button>
             <button
               type="button"
@@ -749,6 +764,7 @@ export function PaneHeader({
               }}
             >
               <span className="agency-dropdown-label">{t('agency.splits.splitHorizontally')}</span>
+              {splitHHint && <span className="wb-menu-shortcut">{splitHHint}</span>}
             </button>
             {showSinglePane && onSinglePane && (
               <button
@@ -809,7 +825,7 @@ export function PaneHeader({
           type="button"
           className="wb-pane-action-button wb-pane-close-button"
           data-pane-close
-          title={t('agency.splits.closePane')}
+          title={t('agency.splits.closePane') + (closePaneHint ? ` (${closePaneHint})` : '')}
           aria-label={t('agency.splits.closePane')}
           disabled={!canClose || !online || busy}
           onClick={onClosePane}

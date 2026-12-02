@@ -395,6 +395,7 @@ export class TerminalRegistry extends EventEmitter {
               exitCode: event.exitCode,
               sleeping: false,
               launchedAt: null,
+              pid: null,
             };
             target.stopWatchingActivity?.();
             target.stopWatchingActivity = null;
@@ -426,7 +427,7 @@ export class TerminalRegistry extends EventEmitter {
             if (!(entry.session instanceof RemotePtySession)) continue;
             entry.session = null;
             entry.supervisorUnconfirmed = true;
-            entry.descriptor = { ...entry.descriptor, alive: false, sleeping: false };
+            entry.descriptor = { ...entry.descriptor, alive: false, sleeping: false, pid: null };
             this.setActivity(id, 'offline');
           }
           this.emit('changed');
@@ -499,7 +500,7 @@ export class TerminalRegistry extends EventEmitter {
               if (!entry.supervisorUnconfirmed || liveIds.has(id)) continue;
               // A new supervisor may have no tombstone for a process it never owned.
               entry.supervisorUnconfirmed = false;
-              entry.descriptor = { ...entry.descriptor, alive: false, launchedAt: null };
+              entry.descriptor = { ...entry.descriptor, alive: false, launchedAt: null, pid: null };
               entry.stopWatchingActivity?.();
               entry.stopWatchingActivity = null;
               entry.launchHook.exit();
@@ -548,6 +549,7 @@ export class TerminalRegistry extends EventEmitter {
           ...entry.descriptor,
           alive: true,
           sleeping: false,
+          pid: session.pid,
         };
         entry.buffer.seed(replay.data, replay.startOffset, replay.endOffset, replay.truncated, replay.screen);
         if (wasUnconfirmed) this.setActivity(session.id, 'unknown');
@@ -578,6 +580,7 @@ export class TerminalRegistry extends EventEmitter {
         launchedAt: new Date(session.createdAt).getTime() || Date.now(),
         worktree: null,
         review: false,
+        pid: session.pid,
       };
 
       const buffer = new OutputBuffer();
@@ -1160,6 +1163,7 @@ export class TerminalRegistry extends EventEmitter {
                 exitCode,
                 sleeping: false,
                 launchedAt: null,
+                pid: null,
               };
               target.stopWatchingActivity?.();
               target.stopWatchingActivity = null;
@@ -1198,6 +1202,7 @@ export class TerminalRegistry extends EventEmitter {
       sleeping: false,
       // El mismo instante contra el que el hub mide lo que es de este proceso.
       launchedAt,
+      pid: session.pid,
     };
     this.watchActivity(entry);
 

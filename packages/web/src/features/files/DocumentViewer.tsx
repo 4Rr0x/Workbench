@@ -27,6 +27,7 @@ import type { DocMode, OpenDoc } from './doc-tabs.js';
 import { CodePreview, PreviewActions } from './FilePreviewView.js';
 import { t } from '../../i18n/index.js';
 import { serverTextMessage } from '../../i18n/server-text.js';
+import { matchesResolvedShortcut } from '../settings/shortcut-registry.js';
 import { Markdown } from '../conversation/Markdown.js';
 import type { DocContent, DocEditor } from './useDocuments.js';
 import { useDocSearch } from './useDocSearch.js';
@@ -321,7 +322,7 @@ function FileEditor({
         aria-label={t('docs.edit.editing', { name: title })}
         onChange={(event) => editor.change(event.target.value)}
         onKeyDown={(event) => {
-          if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+          if (matchesResolvedShortcut('editor.save', event)) {
             event.preventDefault();
             if (canSave) editor.save();
           }

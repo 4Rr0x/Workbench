@@ -179,6 +179,8 @@ const workDir = await mkdtemp(path.join(os.tmpdir(), 'aw-check-settings-'));
         spellCheck: store.get().browser.spellCheck,
         unloadInactiveAiTabsUnderPressure: false,
       },
+      terminalClosePolicy: 'ask',
+      shortcuts: {},
     }),
     json(service.status()));
   await service.update({ consoleShell: 'git-bash' });
@@ -189,6 +191,9 @@ const workDir = await mkdtemp(path.join(os.tmpdir(), 'aw-check-settings-'));
   await service.update({ disabledAgents: ['codex'] });
   check('4.4 apagar una CLI se guarda, y lo del arranque no cambia hasta reiniciar',
     json(service.status().disabledAgents) === '["codex"]' && json(service.status().disabledAtStart) === '["opencode"]' && changes.length === 1);
+  await service.update({ terminalClosePolicy: 'keep', shortcuts: { 'tabs.newBrowser': { key: 'b', code: 'KeyB', primary: true, shift: true }, 'tabs.close': null } });
+  check('4.5 terminalClosePolicy y shortcuts se guardan y se reflejan en el estado',
+    service.status().terminalClosePolicy === 'keep' && service.status().shortcuts?.['tabs.close'] === null);
 }
 
 // --- 5. El protocolo ----------------------------------------------------------------

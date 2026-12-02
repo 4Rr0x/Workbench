@@ -9,6 +9,7 @@ import { workbenchEnv } from '../../../../packages/shared/src/workbench-env.mjs'
  */
 
 import { DEFAULT_BROWSER_PROFILE_ID, otherUrl, externalUrl, targetWebProvider, isSameSite, authenticationUrl, decideWindowOpen, getBrowserRefreshAction, getBrowserZoomAction, isLocalOrPrivateHost, isWorkbenchBackendUrl } from '../../policy.mjs';
+import { matchShortcutBinding } from '../../../../packages/shared/src/settings/shortcuts.mjs';
 import { isOAuthLoopbackCallback, createOAuthLoopbackGate } from '../security/oauth-loopback.mjs';
 import { applyWebContentsZoom } from './zoom-controller.mjs';
 import { navigationAllowed, isProviderFileDeliveryUrl } from './provider-policy.mjs';
@@ -310,24 +311,34 @@ export function createNavigationGuard({
     contents.on('before-input-event', (event, input) => {
       const id = getTabId();
       const viewTabId = getOwnedViewTabId();
-      if (input.type === 'keyDown' && (input.control || input.meta) && input.key.toLowerCase() === 'f') {
+      const resolvedShortcuts = desktopShortcut.getResolved?.() ?? null;
+      const isMac = process.platform === 'darwin';
+      const findBinding = resolvedShortcuts?.['browser.find'];
+      const matchesFind = resolvedShortcuts
+        ? (findBinding && matchShortcutBinding(input, findBinding, isMac))
+        : (input.type === 'keyDown' && (input.control || input.meta) && input.key.toLowerCase() === 'f');
+      if (matchesFind) {
         desktopShortcut.reset?.();
         event.preventDefault();
         send({ type: 'open-find-in-page', id });
         return;
       }
-      if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'l') {
+      const addressBinding = resolvedShortcuts?.['browser.addressBar'];
+      const matchesAddress = resolvedShortcuts
+        ? (addressBinding && matchShortcutBinding(input, addressBinding, isMac))
+        : (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'l');
+      if (matchesAddress) {
         desktopShortcut.reset?.();
         event.preventDefault(); send({ type: 'address-shortcut', id }); return;
       }
-      const refreshAction = getBrowserRefreshAction(input);
+      const refreshAction = getBrowserRefreshAction(input, resolvedShortcuts);
       if (refreshAction && viewTabId) {
         desktopShortcut.reset?.();
         event.preventDefault();
         reloadBrowserWebContents(state, viewTabId, contents, refreshAction);
         return;
       }
-      const zoomAction = getBrowserZoomAction(input);
+      const zoomAction = getBrowserZoomAction(input, resolvedShortcuts);
       if (zoomAction && id) {
         desktopShortcut.reset?.();
         event.preventDefault();

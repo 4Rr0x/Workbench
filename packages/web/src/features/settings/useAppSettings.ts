@@ -10,11 +10,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AgentId,
+  AppSettingsChange,
   AppSettingsStatus,
   BrowserSettingsPatch,
   ConsoleShellId,
   CustomDictionaryMutation,
   ServerMessage,
+  ShortcutOverrides,
+  TerminalClosePolicy,
 } from '@anvilary/workbench-shared';
 import type { AgentConnection, ConnectionStatus } from '../../connection/connection.js';
 import { serverTextMessage } from '../../i18n/server-text.js';
@@ -35,6 +38,9 @@ export interface AppSettingsApi {
   setConsoleShell: (shell: ConsoleShellId) => void;
   setDisabledAgents: (agents: AgentId[]) => void;
   setBrowserSettings: (browser: BrowserSettingsPatch) => void;
+  setTerminalClosePolicy?: (policy: TerminalClosePolicy) => Promise<SettingsUpdateResult>;
+  setShortcuts?: (shortcuts: ShortcutOverrides) => Promise<SettingsUpdateResult>;
+  updateSettings?: (change: AppSettingsChange) => Promise<SettingsUpdateResult>;
   updateBrowserSettings?: (change: BrowserSettingsUpdateChange) => Promise<SettingsUpdateResult>;
   dismissProblem: () => void;
 }
@@ -132,7 +138,7 @@ export function createAppSettingsCoordinator(
     return `settings-${Date.now()}-${seq}`;
   };
 
-  const updateBrowserSettings = (change: BrowserSettingsUpdateChange): Promise<SettingsUpdateResult> => {
+  const updateSettings = (change: AppSettingsChange): Promise<SettingsUpdateResult> => {
     const requestId = nextRequestId();
     const payload = { type: 'settings.update' as const, requestId, ...change };
     const sent = typeof connection.sendImmediate === 'function'
@@ -157,6 +163,9 @@ export function createAppSettingsCoordinator(
     });
   };
 
+  const updateBrowserSettings = (change: BrowserSettingsUpdateChange): Promise<SettingsUpdateResult> =>
+    updateSettings(change);
+
   const dispose = (): void => {
     unsubMessage();
     unsubStatus?.();
@@ -177,6 +186,9 @@ export function createAppSettingsCoordinator(
     setConsoleShell: (shell: ConsoleShellId) => connection.send({ type: 'settings.update', consoleShell: shell }),
     setDisabledAgents: (agents: AgentId[]) => connection.send({ type: 'settings.update', disabledAgents: agents }),
     setBrowserSettings: (browser: BrowserSettingsPatch) => connection.send({ type: 'settings.update', browser }),
+    setTerminalClosePolicy: (terminalClosePolicy: TerminalClosePolicy) => updateSettings({ terminalClosePolicy }),
+    setShortcuts: (shortcuts: ShortcutOverrides) => updateSettings({ shortcuts }),
+    updateSettings,
     updateBrowserSettings,
     dismissProblem: () => {
       problem = null;
@@ -211,6 +223,18 @@ export function useAppSettings(connection: AgentConnection): AppSettingsApi {
     (browser: BrowserSettingsPatch) => coordinator.setBrowserSettings(browser),
     [coordinator],
   );
+  const setTerminalClosePolicy = useCallback(
+    (policy: TerminalClosePolicy) => coordinator.setTerminalClosePolicy(policy),
+    [coordinator],
+  );
+  const setShortcuts = useCallback(
+    (shortcuts: ShortcutOverrides) => coordinator.setShortcuts(shortcuts),
+    [coordinator],
+  );
+  const updateSettings = useCallback(
+    (change: AppSettingsChange) => coordinator.updateSettings(change),
+    [coordinator],
+  );
   const updateBrowserSettings = useCallback(
     (change: BrowserSettingsUpdateChange) => coordinator.updateBrowserSettings(change),
     [coordinator],
@@ -223,6 +247,9 @@ export function useAppSettings(connection: AgentConnection): AppSettingsApi {
     setConsoleShell,
     setDisabledAgents,
     setBrowserSettings,
+    setTerminalClosePolicy,
+    setShortcuts,
+    updateSettings,
     updateBrowserSettings,
     dismissProblem,
   };

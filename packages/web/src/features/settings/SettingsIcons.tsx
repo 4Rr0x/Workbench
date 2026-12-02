@@ -146,6 +146,26 @@ export function PanelsIcon({ size = 15 }: { size?: number }): JSX.Element {
   );
 }
 
+export function ShortcutsIcon({ size = 15 }: { size?: number }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+      <path d="M4 6.5h1M7 6.5h1M10 6.5h2M4 9.5h8" />
+    </svg>
+  );
+}
+
 export function SearchIcon({ size = 13 }: { size?: number }): JSX.Element {
   return (
     <svg

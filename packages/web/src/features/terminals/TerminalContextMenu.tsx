@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../../i18n/index.js';
+import { getActionShortcutLabel, matchesResolvedShortcut, useResolvedShortcuts } from '../settings/shortcut-registry.js';
 
 interface Props {
   x: number;
@@ -14,6 +15,8 @@ interface Props {
 
 export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy, onCopyAll, onClose }: Props): JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
+  const resolvedShortcuts = useResolvedShortcuts();
+  const copyLabel = getActionShortcutLabel('terminal.copy', resolvedShortcuts);
   const selectionHint = mouseReporting && !hasSelection ? t('agency.ui.selectWithShift') : undefined;
 
   useLayoutEffect(() => {
@@ -47,7 +50,7 @@ export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
+        if (matchesResolvedShortcut('terminal.copy', event, resolvedShortcuts)) {
           event.preventDefault();
           onCopy();
           onClose(true);
@@ -68,11 +71,11 @@ export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy
         }
       }}
     >
-      <button type="button" role="menuitem" disabled={!hasSelection} aria-keyshortcuts="Control+Shift+C" onClick={() => {
+      <button type="button" role="menuitem" disabled={!hasSelection} aria-keyshortcuts={copyLabel || undefined} onClick={() => {
         onCopy();
         onClose(true);
       }}>
-        {t('agency.ui.copy')} <kbd aria-hidden="true">Ctrl+Shift+C</kbd>
+        {t('agency.ui.copy')} {copyLabel && <kbd aria-hidden="true">{copyLabel}</kbd>}
       </button>
       <button type="button" role="menuitem" onClick={() => {
         onCopyAll();

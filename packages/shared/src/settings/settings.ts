@@ -23,6 +23,13 @@ import {
   type SearchEngine,
   type SearchEngineId,
 } from '../browser/browser-settings.js';
+import {
+  parseShortcutsMap,
+  TERMINAL_CLOSE_POLICIES,
+  type ShortcutOverrides,
+  type TerminalClosePolicy,
+} from '@anvilary/workbench-shared/shortcuts';
+export type { ShortcutOverrides, TerminalClosePolicy };
 import { asArrayFiltered, asLiteral, asNonEmptyString, asRecord } from '../validation/narrowing.js';
 
 /**
@@ -67,6 +74,14 @@ export interface AppSettingsStatus {
   disabledAtStart: AgentId[];
   /** Browser favorites and default search engine. */
   browser?: BrowserSettings;
+  /** Policy when closing a tab with an active terminal/agent process. */
+  terminalClosePolicy?: TerminalClosePolicy;
+  /** User-customized keyboard shortcut overrides (null means disabled). */
+  shortcuts?: ShortcutOverrides;
+}
+
+function asTerminalClosePolicy(value: unknown): TerminalClosePolicy | null {
+  return asLiteral(value, TERMINAL_CLOSE_POLICIES);
 }
 
 function asConsoleShellId(value: unknown): ConsoleShellId | null {
@@ -104,7 +119,20 @@ export function parseAppSettingsStatus(value: unknown): AppSettingsStatus | null
   if (rawShellName !== null && shellName === null) return null;
   const rawBrowser = record['browser'];
   const browser = rawBrowser !== undefined ? (parseBrowserSettings(rawBrowser) ?? undefined) : undefined;
-  return { consoleShell, consoleShells, shellName, disabledAgents, disabledAtStart, ...(browser ? { browser } : {}) };
+  const rawClosePolicy = record['terminalClosePolicy'];
+  const terminalClosePolicy = rawClosePolicy !== undefined ? (asTerminalClosePolicy(rawClosePolicy) ?? undefined) : undefined;
+  const rawShortcuts = record['shortcuts'];
+  const shortcuts = rawShortcuts !== undefined ? (parseShortcutsMap(rawShortcuts) ?? undefined) : undefined;
+  return {
+    consoleShell,
+    consoleShells,
+    shellName,
+    disabledAgents,
+    disabledAtStart,
+    ...(browser ? { browser } : {}),
+    ...(terminalClosePolicy ? { terminalClosePolicy } : {}),
+    ...(shortcuts !== undefined ? { shortcuts } : {}),
+  };
 }
 
 export interface SpellCheckSettingsPatch {
@@ -132,6 +160,8 @@ export interface AppSettingsChange {
   disabledAgents?: AgentId[];
   browser?: BrowserSettingsPatch;
   customDictionary?: CustomDictionaryMutation;
+  terminalClosePolicy?: TerminalClosePolicy;
+  shortcuts?: ShortcutOverrides;
 }
 
 const CHANGE_LANG_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,4})*$/;
@@ -272,8 +302,17 @@ export function parseAppSettingsChange(record: Record<string, unknown>): AppSett
   const rawAgents = record['disabledAgents'];
   const rawBrowser = record['browser'];
   const rawCustomDict = record['customDictionary'];
+  const rawClosePolicy = record['terminalClosePolicy'];
+  const rawShortcuts = record['shortcuts'];
   const consoleShell = rawShell === undefined ? undefined : asConsoleShellId(rawShell);
   const disabledAgents = rawAgents === undefined ? undefined : asAgentIdList(rawAgents);
+  const terminalClosePolicy = rawClosePolicy === undefined ? undefined : asTerminalClosePolicy(rawClosePolicy);
+  let shortcuts: ShortcutOverrides | undefined;
+  if (rawShortcuts !== undefined) {
+    const parsed = parseShortcutsMap(rawShortcuts);
+    if (parsed === null) return null;
+    shortcuts = parsed;
+  }
   let browser: BrowserSettingsPatch | undefined;
   if (rawBrowser !== undefined) {
     const parsed = parseBrowserSettingsPatch(rawBrowser);
@@ -286,12 +325,21 @@ export function parseAppSettingsChange(record: Record<string, unknown>): AppSett
     if (parsed === null) return null;
     customDictionary = parsed;
   }
-  if (consoleShell === null || disabledAgents === null) return null;
-  if (consoleShell === undefined && disabledAgents === undefined && browser === undefined && customDictionary === undefined) return null;
+  if (consoleShell === null || disabledAgents === null || terminalClosePolicy === null) return null;
+  if (
+    consoleShell === undefined &&
+    disabledAgents === undefined &&
+    browser === undefined &&
+    customDictionary === undefined &&
+    terminalClosePolicy === undefined &&
+    shortcuts === undefined
+  ) return null;
   return {
     ...(consoleShell !== undefined ? { consoleShell } : {}),
     ...(disabledAgents !== undefined ? { disabledAgents } : {}),
     ...(browser !== undefined ? { browser } : {}),
     ...(customDictionary !== undefined ? { customDictionary } : {}),
+    ...(terminalClosePolicy !== undefined ? { terminalClosePolicy } : {}),
+    ...(shortcuts !== undefined ? { shortcuts } : {}),
   };
 }

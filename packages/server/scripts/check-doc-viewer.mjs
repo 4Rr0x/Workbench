@@ -327,7 +327,7 @@ const keys = (strip) => strip.docs.map((doc) => doc.key).join(',');
   const viewer = readFileSync(new URL('../../web/src/features/files/DocumentViewer.tsx', import.meta.url), 'utf8');
   const documents = readFileSync(new URL('../../web/src/features/files/useDocuments.ts', import.meta.url), 'utf8');
   check('7.11 Ctrl+S guarda y Esc no descarta: el cuadro no mira Escape',
-    /event\.key\.toLowerCase\(\) === 's'/.test(viewer) && !/Escape/.test(viewer.slice(viewer.indexOf('function FileEditor'))));
+    viewer.includes("matchesResolvedShortcut('editor.save', event)") && !/Escape/.test(viewer.slice(viewer.indexOf('function FileEditor'))));
   check('7.12 lo que se edita no va a sessionStorage, y F5 con algo sin guardar pregunta',
     !/sessionStorage[^\n]*edit/i.test(documents) && documents.includes("window.addEventListener('beforeunload', onBeforeUnload)"));
 }

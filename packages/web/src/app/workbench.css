@@ -5139,3 +5139,410 @@ body.agency-sidebar-dragging * {
   font: inherit;
   white-space: nowrap;
 }
+
+.wb-menu-shortcut {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--ink-3, var(--agency-dim));
+  white-space: nowrap;
+}
+
+.wb-sidebar-utility-nav {
+  padding: 6px 8px 4px;
+  border-bottom: 1px solid var(--border, #25252b);
+}
+
+.wb-sidebar-sessions-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2, #b8b6b0);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.wb-sidebar-sessions-btn:hover {
+  background: var(--bg-2, #18181d);
+  color: var(--ink, #ededea);
+}
+
+.wb-sidebar-sessions-btn.active {
+  background: var(--bg-3, #222229);
+  color: var(--ink, #ededea);
+  border-color: var(--border, #303038);
+}
+
+.wb-sidebar-sessions-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wb-sidebar-running-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bg-3, #24242c);
+  color: var(--ink-2, #b8b6b0);
+}
+
+.wb-sidebar-detached-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(234, 146, 56, 0.16);
+  color: #f0a452;
+  border: 1px solid rgba(234, 146, 56, 0.35);
+}
+
+.wb-shortcuts-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-shortcuts-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wb-shortcuts-filter {
+  flex: 1 1 200px;
+  min-width: 160px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #2b2b33);
+  background: var(--bg-1, #121216);
+  color: var(--ink, #ededea);
+  font: inherit;
+}
+
+.wb-shortcuts-categories {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-shortcuts-cat-tab {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #2b2b33);
+  background: transparent;
+  color: var(--ink-2, #b8b6b0);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-shortcuts-cat-tab.active {
+  background: var(--bg-3, #24242c);
+  color: var(--ink, #ededea);
+  border-color: var(--accent, #ea9238);
+}
+
+.wb-shortcut-confirm-banner,
+.wb-shortcut-conflict-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--accent, #ea9238);
+  background: rgba(234, 146, 56, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-shortcut-confirm-banner p,
+.wb-shortcut-conflict-banner p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.wb-shortcut-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wb-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-shortcut-editor-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #25252b);
+  background: var(--bg-2, #141417);
+}
+
+.wb-shortcut-editor-row.highlighted {
+  border-color: var(--accent, #ea9238);
+}
+
+.wb-shortcut-meta {
+  min-width: 0;
+}
+
+.wb-shortcut-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-shortcut-name {
+  font-weight: 500;
+  color: var(--ink, #ededea);
+}
+
+.wb-shortcut-context-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-3, #1e1e24);
+  color: var(--ink-3, #8a877f);
+}
+
+.wb-shortcut-default-line {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-3, #8a877f);
+}
+
+.wb-shortcut-binding-cell {
+  min-width: 110px;
+  text-align: right;
+}
+
+.wb-shortcut-current-kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #32323b);
+  background: var(--bg-3, #1e1e24);
+  font-size: 12px;
+}
+
+.wb-shortcut-disabled {
+  font-size: 12px;
+  color: var(--ink-3, #8a877f);
+}
+
+.wb-shortcut-recorder {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px dashed var(--accent, #ea9238);
+  color: var(--accent, #ea9238);
+  font-size: 12px;
+  outline: none;
+}
+
+.wb-shortcut-row-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.wb-shortcut-btn {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.wb-shortcuts-cli-ref {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.wb-shortcuts-cli-panel {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #25252b);
+  background: var(--bg-2, #141417);
+}
+
+.wb-session-manager {
+  padding: 24px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-sm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.wb-sm-header h1 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+
+.wb-sm-summary {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-sm-stat {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-2, #16161b);
+  border: 1px solid var(--border, #2a2a33);
+}
+
+.wb-sm-stat.is-warning {
+  border-color: rgba(234, 146, 56, 0.45);
+  color: #f0a452;
+}
+
+.wb-sm-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wb-sm-filter-tabs {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.wb-sm-workspace-select,
+.wb-sm-search {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #2b2b33);
+  background: var(--bg-2, #141417);
+  color: var(--ink, #ededea);
+  font: inherit;
+}
+
+.wb-sm-search {
+  flex: 1 1 200px;
+}
+
+.wb-sm-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-sm-workspace-group {
+  border: 1px solid var(--border, #25252b);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-2, #141417);
+  overflow: hidden;
+}
+
+.wb-sm-group-header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border, #25252b);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-sm-cwd {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3, #8a877f);
+}
+
+.wb-sm-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-sm-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border, #202026);
+  flex-wrap: wrap;
+}
+
+.wb-sm-row:first-child {
+  border-top: none;
+}
+
+.wb-sm-row.is-detached {
+  background: rgba(234, 146, 56, 0.04);
+}
+
+.wb-sm-main {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.wb-sm-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-sm-name {
+  font-weight: 600;
+  color: var(--ink, #ededea);
+}
+
+.wb-sm-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-3, #1e1e24);
+  color: var(--ink-2, #b8b6b0);
+}
+
+.wb-sm-detached-badge {
+  color: #f0a452;
+  background: rgba(234, 146, 56, 0.14);
+}
+
+.wb-sm-meta-line {
+  margin-top: 4px;
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3, #8a877f);
+}
+
+.wb-sm-actions {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+

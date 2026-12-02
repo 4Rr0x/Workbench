@@ -1,70 +1,95 @@
 /**
- * Keyboard shortcuts handled by the desktop shell itself.
+ * Keyboard shortcuts handled by the desktop shell and forwarded from native
+ * WebContentsViews, driven by the shared customizable shortcut registry.
  */
 
-import { createTabShortcutState } from '../../../../packages/shared/src/workspaces/tab-shortcuts.mjs';
+import {
+  matchShortcutBinding,
+  parseShortcutsMap,
+  resolveShortcutBindings,
+} from '../../../../packages/shared/src/settings/shortcuts.mjs';
+
+const VIEW_FORWARDED_ACTIONS = [
+  'general.openSettings',
+  'general.toggleSidebar',
+  'tabs.newTerminal',
+  'tabs.newBrowser',
+  'tabs.reopenClosed',
+  'tabs.close',
+  'panes.splitVertical',
+  'panes.splitHorizontal',
+  'panes.toggleMaximize',
+  'panes.close',
+  'sessions.openManager',
+  'sessions.newAgent',
+  'sessions.terminateActive',
+];
 
 export function createDesktopShortcut({ win, send }) {
-  const tabState = createTabShortcutState({ isMac: process.platform === 'darwin' });
-  let activeSourceId;
+  const isMac = process.platform === 'darwin';
+  let resolved = resolveShortcutBindings({});
 
-  function reset() {
-    activeSourceId = undefined;
-    tabState.reset();
+  function setOverrides(overrides) {
+    const parsed = parseShortcutsMap(overrides);
+    resolved = resolveShortcutBindings(parsed ?? {});
   }
+
+  function getResolved() {
+    return resolved;
+  }
+
+  function reset() {}
 
   function desktopShortcut(event, input, context = {}) {
     const source = context?.source ?? 'view';
-    const sourceId = context?.sourceId;
+    if (!input || input.type !== 'keyDown' || input.isAutoRepeat || input.repeat) return;
 
-    if (input.type === 'keyDown' && !input.isAutoRepeat) {
-      if (input.key === 'F11') {
-        reset();
-        if (source === 'window') send({ type: 'reset-tab-shortcuts' });
-        event.preventDefault();
-        win.setFullScreen(!win.isFullScreen());
-        return;
-      }
-      if (input.control && (input.key === 'Tab' || input.key === 'PageUp' || input.key === 'PageDown')) {
-        reset();
-        if (source === 'window') send({ type: 'reset-tab-shortcuts' });
-        event.preventDefault();
-        send({ type: 'tab-shortcut', direction: input.shift || input.key === 'PageUp' ? -1 : 1 });
-        return;
-      }
+    const fullscreenBinding = resolved['general.toggleFullscreen'];
+    if (fullscreenBinding && matchShortcutBinding(input, fullscreenBinding, isMac)) {
+      if (source === 'window') send({ type: 'reset-tab-shortcuts' });
+      event.preventDefault();
+      win.setFullScreen(!win.isFullScreen());
+      return;
     }
 
-    // Main window renderer handles Ctrl+T / Ctrl+T+W / Ctrl+W / Ctrl+Shift+T in DOM
-    // without calling before-input-event preventDefault(), which suppresses keyUp in Electron 45.
+    const nextBinding = resolved['tabs.next'];
+    if (
+      (nextBinding && matchShortcutBinding(input, nextBinding, isMac)) ||
+      (input.control && !input.meta && !input.alt && !input.shift && input.key === 'PageDown')
+    ) {
+      if (source === 'window') send({ type: 'reset-tab-shortcuts' });
+      event.preventDefault();
+      send({ type: 'tab-shortcut', direction: 1 });
+      return;
+    }
+
+    const prevBinding = resolved['tabs.previous'];
+    if (
+      (prevBinding && matchShortcutBinding(input, prevBinding, isMac)) ||
+      (input.control && !input.meta && !input.alt && !input.shift && input.key === 'PageUp')
+    ) {
+      if (source === 'window') send({ type: 'reset-tab-shortcuts' });
+      event.preventDefault();
+      send({ type: 'tab-shortcut', direction: -1 });
+      return;
+    }
+
+    // Main window DOM handles its own configurable shortcuts natively.
     if (source === 'window') return;
 
-    if (sourceId !== undefined && activeSourceId !== undefined && activeSourceId !== sourceId) {
-      tabState.reset();
-    }
-    if (sourceId !== undefined) {
-      activeSourceId = sourceId;
-    }
-
-    const hasAltGr = Array.isArray(input.modifiers)
-      && input.modifiers.some((m) => typeof m === 'string' && m.toLowerCase() === 'altgraph');
-
-    // Do not call event.preventDefault() on T/W before-input-event so Electron emits keyUp cleanly.
-    const result = tabState.handleEvent({
-      type: input.type,
-      key: input.key,
-      code: input.code,
-      control: input.control,
-      meta: input.meta,
-      shift: input.shift,
-      alt: input.alt,
-      altGraph: hasAltGr,
-      repeat: input.isAutoRepeat,
-    });
-    if (result.action) {
-      send({ type: result.action });
+    for (const actionId of VIEW_FORWARDED_ACTIONS) {
+      const binding = resolved[actionId];
+      if (!binding) continue;
+      if (matchShortcutBinding(input, binding, isMac)) {
+        event.preventDefault();
+        send({ type: 'shortcut-action', actionId });
+        return;
+      }
     }
   }
 
   desktopShortcut.reset = reset;
+  desktopShortcut.setOverrides = setOverrides;
+  desktopShortcut.getResolved = getResolved;
   return desktopShortcut;
 }

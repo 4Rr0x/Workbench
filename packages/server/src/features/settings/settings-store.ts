@@ -48,6 +48,12 @@ import {
   type SpellCheckSettings,
   type SpellCheckSettingsPatch,
 } from '@anvilary/workbench-shared';
+import {
+  parseShortcutsMap,
+  TERMINAL_CLOSE_POLICIES,
+  type ShortcutOverrides,
+  type TerminalClosePolicy,
+} from '@anvilary/workbench-shared/shortcuts';
 import { appSettingsPath } from '../../shared/app-paths.js';
 import { writeFileAtomic } from '../vault/write.js';
 
@@ -102,6 +108,8 @@ export interface AppSettings {
   console: ConsoleSettings;
   agents: AgentsSettings;
   browser: BrowserSettings;
+  terminalClosePolicy: TerminalClosePolicy;
+  shortcuts: ShortcutOverrides;
 }
 
 export interface SettingsPatch {
@@ -111,6 +119,8 @@ export interface SettingsPatch {
   agents?: Partial<AgentsSettings>;
   browser?: BrowserSettingsPatch;
   customDictionary?: CustomDictionaryMutation;
+  terminalClosePolicy?: TerminalClosePolicy;
+  shortcuts?: ShortcutOverrides;
 }
 
 function mergeSpellCheck(current: SpellCheckSettings, patch: SpellCheckSettingsPatch): SpellCheckSettings {
@@ -213,6 +223,8 @@ export function defaultAppSettings(): AppSettings {
       spellCheck: cloneSpellCheck(DEFAULT_SPELLCHECK_SETTINGS),
       unloadInactiveAiTabsUnderPressure: false,
     },
+    terminalClosePolicy: 'ask',
+    shortcuts: {},
   };
 }
 
@@ -263,6 +275,12 @@ export function parseAppSettings(
     const parsedBrowser = parseBrowserSettings(browserRecord);
     if (parsedBrowser !== null) settings.browser = parsedBrowser;
   }
+
+  const closePolicy = asLiteral(record['terminalClosePolicy'], TERMINAL_CLOSE_POLICIES);
+  if (closePolicy !== null) settings.terminalClosePolicy = closePolicy;
+
+  const parsedShortcuts = parseShortcutsMap(record['shortcuts']);
+  if (parsedShortcuts !== null) settings.shortcuts = parsedShortcuts;
 
   const remote = asRecord(record['remote']);
   if (remote !== null) {
@@ -318,6 +336,12 @@ function frozen(settings: AppSettings): AppSettings {
           }
         : {}),
     }),
+    terminalClosePolicy: settings.terminalClosePolicy,
+    shortcuts: Object.freeze(
+      Object.fromEntries(
+        Object.entries(settings.shortcuts ?? {}).map(([k, v]) => [k, v ? Object.freeze({ ...v }) : null]),
+      ),
+    ),
   });
 }
 
@@ -430,6 +454,8 @@ export class SettingsStore {
             : {}),
           unloadInactiveAiTabsUnderPressure: this.current.browser.unloadInactiveAiTabsUnderPressure === true,
         },
+        terminalClosePolicy: this.current.terminalClosePolicy,
+        shortcuts: { ...this.current.shortcuts },
       };
       const vault = patch.vault ?? {};
       if (vault.enabled !== undefined) next.vault.enabled = vault.enabled;
@@ -463,6 +489,12 @@ export class SettingsStore {
       if (patch.customDictionary !== undefined) {
         const currentSc = next.browser.spellCheck ?? cloneSpellCheck(DEFAULT_SPELLCHECK_SETTINGS);
         next.browser.spellCheck = applyCustomDictionaryMutation(currentSc, patch.customDictionary);
+      }
+      if (patch.terminalClosePolicy !== undefined) {
+        next.terminalClosePolicy = patch.terminalClosePolicy;
+      }
+      if (patch.shortcuts !== undefined) {
+        next.shortcuts = parseShortcutsMap(patch.shortcuts) ?? {};
       }
       const remote = patch.remote ?? {};
       if (remote.enabled !== undefined) next.remote.enabled = remote.enabled;

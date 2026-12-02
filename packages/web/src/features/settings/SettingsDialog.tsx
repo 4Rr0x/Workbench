@@ -33,9 +33,10 @@ import { DEFAULT_FOCUSABLE_SELECTOR, isTopmostDialog, trapTabFocus } from '../..
 import { ALL_TABS, buildSettingsSearchCatalog, filterSettingsSearchCatalog, type SearchItem, type SettingsTabId, type TabDefinition } from './settings-search.js';
 import { AboutSettingsSection } from './sections/AboutSettingsSection.js';
 import { AgentsSettingsSection } from './sections/AgentsSettingsSection.js';
-import { BrowserIcon, GearIcon, InfoIcon, PanelsIcon, RobotIcon, SearchIcon, TerminalIcon, UsageIcon } from './SettingsIcons.js';
+import { BrowserIcon, GearIcon, InfoIcon, PanelsIcon, RobotIcon, SearchIcon, ShortcutsIcon, TerminalIcon, UsageIcon } from './SettingsIcons.js';
 import { GeneralSettingsSection } from './sections/GeneralSettingsSection.js';
 import { PanelsSettingsSection } from './sections/PanelsSettingsSection.js';
+import { ShortcutsSettingsSection } from './sections/ShortcutsSettingsSection.js';
 import { TerminalSettingsSection } from './sections/TerminalSettingsSection.js';
 import { getAppVersionInfo, getRuntimeInfo, sameSet, type AppVersionInfo } from './version-info.js';
 
@@ -46,6 +47,7 @@ export {
   PanelsIcon,
   RobotIcon,
   SearchIcon,
+  ShortcutsIcon,
   TerminalIcon,
   UsageIcon,
   getAppVersionInfo,
@@ -159,7 +161,7 @@ export function SettingsDialog({
       if (event.defaultPrevented) return;
       // Yield to any nested modal dialog or open menu rendered above SettingsDialog.
       if (!isTopmostDialog(dialogRef.current)) return;
-      if (document.querySelector('[role="menu"]:not([hidden])')) return;
+      if (document.querySelector('[role="menu"]:not([hidden]), [data-shortcut-recorder]')) return;
 
       if (event.key === 'Escape') {
         if (searchQuery.trim().length > 0) {
@@ -481,6 +483,20 @@ export function SettingsDialog({
                       setPendingShell(shellId);
                       appSettings.setConsoleShell(shellId);
                     }}
+                    onSelectClosePolicy={(policy) => {
+                      void appSettings.setTerminalClosePolicy?.(policy);
+                    }}
+                  />
+                )}
+
+                {activeTab === 'shortcuts' && (
+                  <ShortcutsSettingsSection
+                    status={status}
+                    serverEditable={serverEditable}
+                    remoteClient={remoteClient}
+                    agents={safeAgents}
+                    highlightedCardId={highlightedCardId}
+                    onUpdateShortcuts={(shortcuts) => appSettings.setShortcuts?.(shortcuts)}
                   />
                 )}
 

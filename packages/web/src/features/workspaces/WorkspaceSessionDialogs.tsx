@@ -19,6 +19,7 @@ export interface WorkspaceSessionDialogsProps {
   onChangeFilePathInput: (value: string) => void;
   onDismiss: () => void;
   onConfirmClose: (tab: WorkspaceTab) => void;
+  onTerminateClose?: (tab: WorkspaceTab) => void;
   /** May return a promise; a second submit is ignored until it settles. */
   onConfirmOpenFile: (filePath: string, paneId: string) => void | Promise<unknown>;
 }
@@ -37,6 +38,7 @@ export function WorkspaceSessionDialogs({
   onChangeFilePathInput,
   onDismiss,
   onConfirmClose,
+  onTerminateClose,
   onConfirmOpenFile,
 }: WorkspaceSessionDialogsProps): JSX.Element | null {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -64,6 +66,9 @@ export function WorkspaceSessionDialogs({
     initialFocusRef: closing ? confirmRef : fileInputRef,
   });
 
+  const closingLiveNative =
+    closing?.kind === 'native' && ['starting', 'running', 'stopping'].includes(closing.session.lifecycle);
+
   if (!closing && !fileDialog) return null;
 
   return (
@@ -74,17 +79,22 @@ export function WorkspaceSessionDialogs({
         role="dialog"
         aria-modal="true"
         aria-labelledby="wb-session-dialog"
+        data-running-terminal-dialog={closingLiveNative ? closing.id : undefined}
       >
         <h2 id="wb-session-dialog">
           {closing
-            ? closing.kind === 'web'
-              ? t('agency.web.closeConfirmTitle')
-              : t('agency.tabs.confirmClose', { name: getWorkspaceTabDisplayName(closing, profiles) })
+            ? closingLiveNative
+              ? t('agency.tabs.closeRunningTitle')
+              : closing.kind === 'web'
+                ? t('agency.web.closeConfirmTitle')
+                : t('agency.tabs.confirmClose', { name: getWorkspaceTabDisplayName(closing, profiles) })
             : t('agency.tabs.openFile')}
         </h2>
 
         {closing ? (
-          closing.kind === 'web' ? (
+          closingLiveNative ? (
+            <p>{t('agency.tabs.closeRunningMessage')}</p>
+          ) : closing.kind === 'web' ? (
             <div>
               <p>{t('agency.web.closeConfirmMessage')}</p>
               {closing.web.title ? (
@@ -127,7 +137,7 @@ export function WorkspaceSessionDialogs({
           </p>
         )}
         <div className="agency-dialog-actions">
-          <button ref={cancelRef} type="button" disabled={busy} onClick={onDismiss}>
+          <button ref={cancelRef} type="button" disabled={busy || inFlight} onClick={onDismiss}>
             {t('common.cancel')}
           </button>
           {fileDialog ? (
@@ -139,12 +149,36 @@ export function WorkspaceSessionDialogs({
             >
               {t('agency.tabs.open')}
             </button>
+          ) : closingLiveNative && closing ? (
+            <>
+              <button
+                ref={confirmRef}
+                type="button"
+                data-close-keep-running
+                className="agency-primary-button"
+                disabled={busy || inFlight || !online}
+                onClick={confirm}
+              >
+                {t('agency.tabs.keepRunning')}
+              </button>
+              {onTerminateClose && (
+                <button
+                  type="button"
+                  data-close-terminate
+                  className="agency-secondary-button agency-text-danger"
+                  disabled={busy || inFlight || !online}
+                  onClick={() => onTerminateClose(closing)}
+                >
+                  {t('agency.tabs.terminateAndClose')}
+                </button>
+              )}
+            </>
           ) : (
             <button
               ref={confirmRef}
               type="button"
               className="agency-primary-button"
-              disabled={busy || !online}
+              disabled={busy || inFlight || !online}
               onClick={confirm}
             >
               {closing?.kind === 'web' ? t('agency.web.closeConfirmAction') : t('agency.tabs.closeSession')}

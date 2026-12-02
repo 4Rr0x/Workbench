@@ -1,6 +1,12 @@
 import { useEffect, type MutableRefObject } from 'react';
 import { findPaneNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
-import { getBrowserRefreshAction, hasBlockingShortcutOverlay, type BrowserRefreshAction } from '@anvilary/workbench-shared/tab-shortcuts';
+import {
+  getBrowserRefreshAction,
+  hasBlockingShortcutOverlay,
+  type ResolvedShortcutBindings,
+} from '@anvilary/workbench-shared/shortcuts';
+import type { BrowserRefreshAction } from '@anvilary/workbench-shared/tab-shortcuts';
+import { getResolvedShortcuts, toShortcutKeyInput } from '../settings/shortcut-registry.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 
 export type { BrowserRefreshAction };
@@ -16,20 +22,12 @@ export function getBrowserRefreshCommandAction(
     getModifierState?: (keyArg: string) => boolean;
   },
   isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform),
+  resolvedBindings: ResolvedShortcutBindings | null = getResolvedShortcuts(),
 ): BrowserRefreshAction | null {
   return getBrowserRefreshAction(
-    {
-      type: 'keyDown',
-      key: event.key,
-      code: event.code,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      shiftKey: event.shiftKey,
-      alt: event.altKey,
-      altGraph: Boolean(event.getModifierState?.('AltGraph')),
-      repeat: event.repeat,
-    },
+    toShortcutKeyInput('keyDown', event as KeyboardEvent),
     isMac,
+    resolvedBindings,
   );
 }
 

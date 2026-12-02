@@ -1,5 +1,9 @@
 import { isIP } from 'node:net';
-import { getBrowserRefreshAction as sharedGetBrowserRefreshAction } from '../../packages/shared/src/workspaces/tab-shortcuts.mjs';
+import {
+  getBrowserRefreshAction as sharedGetBrowserRefreshAction,
+  getBrowserZoomAction as sharedGetBrowserZoomAction,
+  parseShortcutsMap,
+} from '../../packages/shared/src/settings/shortcuts.mjs';
 
 export const PARTITION = 'persist:workbench-chatgpt';
 export const GITHUB_PARTITION = 'persist:workbench-github';
@@ -114,24 +118,12 @@ export function targetWebProvider(value) {
   return null;
 }
 
-export function getBrowserZoomAction(input) {
-  if (!input || input.type !== 'keyDown' || (!input.control && !input.meta) || input.alt) return null;
-  const key = input.key;
-  const code = input.code;
-  if (key === '+' || key === '=' || key === 'Add' || code === 'NumpadAdd' || code === 'Equal') {
-    return 'zoom-in';
-  }
-  if (key === '-' || key === '_' || key === 'Subtract' || code === 'NumpadSubtract' || code === 'Minus') {
-    return 'zoom-out';
-  }
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
-    return 'zoom-reset';
-  }
-  return null;
+export function getBrowserZoomAction(input, resolvedBindings = null) {
+  return sharedGetBrowserZoomAction(input, process.platform === 'darwin', resolvedBindings);
 }
 
-export function getBrowserRefreshAction(input) {
-  return sharedGetBrowserRefreshAction(input, process.platform === 'darwin');
+export function getBrowserRefreshAction(input, resolvedBindings = null) {
+  return sharedGetBrowserRefreshAction(input, process.platform === 'darwin', resolvedBindings);
 }
 
 export function isSameSite(url1, url2) {
@@ -586,6 +578,7 @@ export function partitionForBrowserProfile(profileId, provider = 'chatgpt') {
 export function validCommand(value, options = {}) {
   if (!record(value)) return false;
   if (value.type === 'retain') return exact(value, ['type', 'ids']) && Array.isArray(value.ids) && value.ids.length <= 4096 && value.ids.every(id => typeof id === 'string' && UUID.test(id));
+  if (value.type === 'set-shortcuts') return exact(value, ['type', 'overrides']) && parseShortcutsMap(value.overrides) !== null;
   if (value.type === 'open' || value.type === 'update') {
     if (!(typeof value.id === 'string' && UUID.test(value.id))) return false;
     const hasProfile = 'profileId' in value;

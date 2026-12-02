@@ -3,17 +3,19 @@ import { t, type MessageKey } from '../../i18n/index.js';
 import { HIDEABLE_PANELS, type HideablePanel, type PanelVisibility } from '../../shared/lib/panel-visibility.js';
 import type { TerminalThemePreference } from '../terminals/useTerminalTheme.js';
 import { vaultName } from '../vault/vault-ui.js';
+import { SHORTCUT_ACTIONS } from '@anvilary/workbench-shared/shortcuts';
 import {
   BrowserIcon,
   GearIcon,
   InfoIcon,
   PanelsIcon,
   RobotIcon,
+  ShortcutsIcon,
   TerminalIcon,
   UsageIcon,
 } from './SettingsIcons.js';
 
-export type SettingsTabId = 'general' | 'terminal' | 'browser' | 'agents' | 'usage' | 'about' | 'panels';
+export type SettingsTabId = 'general' | 'terminal' | 'browser' | 'agents' | 'shortcuts' | 'usage' | 'about' | 'panels';
 
 export interface TabDefinition {
   id: SettingsTabId;
@@ -27,6 +29,7 @@ export const ALL_TABS: readonly TabDefinition[] = [
   { id: 'terminal', labelKey: 'settings.category.terminal', descKey: 'settings.desc.terminal', icon: TerminalIcon },
   { id: 'browser', labelKey: 'settings.category.browser', descKey: 'settings.desc.browser', icon: BrowserIcon },
   { id: 'agents', labelKey: 'settings.category.agents', descKey: 'settings.desc.agents', icon: RobotIcon },
+  { id: 'shortcuts', labelKey: 'settings.category.shortcuts', descKey: 'settings.desc.shortcuts', icon: ShortcutsIcon },
   { id: 'usage', labelKey: 'settings.category.usage', descKey: 'settings.desc.usage', icon: UsageIcon },
   { id: 'about', labelKey: 'settings.category.about', descKey: 'settings.desc.about', icon: InfoIcon },
   { id: 'panels', labelKey: 'settings.category.panels', descKey: 'settings.desc.panels', icon: PanelsIcon },
@@ -182,6 +185,28 @@ export function buildSettingsSearchCatalog({
     description: t('settings.terminal.tabShortcutsSend'),
     keywords: ['terminal', 'shortcut', 'ctrl+t', 'ctrl+w', 'tab', 'bash', 'vim', 'fzf', 'readline'],
   });
+
+  items.push({
+    id: 'terminal-close-policy',
+    tabId: 'terminal',
+    targetId: 'setting-card-terminal-close-policy',
+    categoryName: t('settings.category.terminal'),
+    title: t('settings.terminal.closePolicy'),
+    description: t('settings.terminal.closePolicyAsk'),
+    keywords: ['terminal', 'close', 'running', 'terminate', 'keep running', 'detach', 'ask', 'confirm'],
+  });
+
+  for (const action of SHORTCUT_ACTIONS) {
+    items.push({
+      id: `shortcut-${action.id}`,
+      tabId: 'shortcuts',
+      targetId: `setting-shortcut-${action.id}`,
+      categoryName: t('settings.category.shortcuts'),
+      title: t(action.labelKey as MessageKey),
+      description: t(`shortcuts.category.${action.category}` as MessageKey),
+      keywords: ['shortcut', 'keybinding', 'hotkey', action.id, action.category, action.context],
+    });
+  }
 
   for (const shell of shellChoices) {
     items.push({

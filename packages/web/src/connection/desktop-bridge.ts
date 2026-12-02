@@ -10,6 +10,7 @@ export interface SpellCheckDictionaryStatusEntry {
 
 export interface DesktopBridgeEvent {
   type: string;
+  actionId?: string;
   id?: string;
   profileId?: string;
   sourceTabId?: string;

@@ -10,8 +10,9 @@
 
 import { CHANNEL, trustedSender, validCommand } from '../../policy.mjs';
 
-export function registerCommandRouter({ ipcMain, win, dialog, backend, controller, performance, hardwareAcceleration, clipboardCommands }) {
+export function registerCommandRouter({ ipcMain, win, dialog, backend, controller, performance, hardwareAcceleration, clipboardCommands, desktopShortcut }) {
   const handlers = {
+    'set-shortcuts': async (command) => { desktopShortcut?.setOverrides?.(command.overrides ?? {}); },
     'restore-shell-storage': async () => {
       const storage = backend.takePendingShellStorage();
       return { ...storage, browserTabs: controller.shellBrowserTabs() };

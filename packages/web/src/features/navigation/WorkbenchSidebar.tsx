@@ -59,8 +59,10 @@ export interface WorkbenchSidebarProps {
   browserProfiles?: readonly BrowserProfile[];
   selected: WorkspaceId | null;
   showingDone?: boolean;
+  showingSessions?: boolean;
   onSelect: (id: WorkspaceId) => void;
   onDoneView?: () => void;
+  onSessionsView?: () => void;
   onCreate: (project?: ProjectId) => void;
   onCreateProject: () => void;
   onCollapse: () => void;
@@ -100,11 +102,17 @@ export function SidebarToggleIcon(): JSX.Element {
 
 
 export function WorkbenchSidebar({
-  projects, workspaces, sessions, webTabs = [], editorTabs = [], browserProfiles = [], selected, showingDone = false,
-  onSelect, onCreate, onCreateProject, onDone, onArchiveWorkspace, onDeleteWorkspace,
+  projects, workspaces, sessions, webTabs = [], editorTabs = [], browserProfiles = [], selected, showingDone = false, showingSessions = false,
+  onSelect, onSessionsView, onCreate, onCreateProject, onDone, onArchiveWorkspace, onDeleteWorkspace,
   onRenameProject, onRenameWorkspace, onUpdateProjectProfile, onUpdateWorkspaceProfile,
   onArchiveProject, onDeleteProject, onCollapse, onReorderProjects, onReorderWorkspaces,
 }: WorkbenchSidebarProps): JSX.Element {
+  const runningSessionsCount = sessions.filter(
+    (s) => s.tab?.current !== false && ['starting', 'running', 'stopping'].includes(s.lifecycle),
+  ).length;
+  const detachedRunningCount = sessions.filter(
+    (s) => s.tab?.current !== false && s.tab?.closedAt != null && ['starting', 'running', 'stopping'].includes(s.lifecycle),
+  ).length;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [openMenu, setOpenMenu] = useState<{ type: 'project' | 'workspace'; id: string; trigger: 'click' | 'hover' } | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
@@ -226,6 +234,35 @@ export function WorkbenchSidebar({
         <header className="agency-nav-head">
           <AgencyBrand expanded={true} onToggle={onCollapse} />
         </header>
+        {onSessionsView && (
+          <div className="wb-sidebar-utility-nav">
+            <button
+              type="button"
+              className={`wb-sidebar-sessions-btn${showingSessions ? ' active' : ''}`}
+              data-sidebar-sessions
+              aria-current={showingSessions ? 'page' : undefined}
+              onClick={onSessionsView}
+            >
+              <span className="wb-sidebar-sessions-label">{t('sessions.manager.navLabel')}</span>
+              <span className="wb-sidebar-sessions-counts">
+                {runningSessionsCount > 0 && (
+                  <span className="wb-sidebar-running-pill" data-sidebar-running-count>
+                    {runningSessionsCount}
+                  </span>
+                )}
+                {detachedRunningCount > 0 && (
+                  <span
+                    className="wb-sidebar-detached-pill"
+                    data-sidebar-detached-count
+                    title={t('sessions.manager.countDetached', { count: detachedRunningCount })}
+                  >
+                    {t('sessions.manager.detachedBadge', { count: detachedRunningCount })}
+                  </span>
+                )}
+              </span>
+            </button>
+          </div>
+        )}
         <div ref={sideSectionRef} className="agency-side-section">
           <div className="agency-side-heading">
             <span>{t('agency.ui.projects')}</span>
@@ -363,7 +400,7 @@ export function WorkbenchSidebar({
                         wsInsert === items.length - 1 && workspaceIndex === items.length - 1 && activeDrag.fromIndex !== workspaceIndex;
                       const wsRowClassName = [
                         'agency-workspace-nav-row',
-                        selected === workspace.id && !showingDone ? 'selected' : '',
+                        selected === workspace.id && !showingDone && !showingSessions ? 'selected' : '',
                         isWsDragging ? 'agency-is-dragging' : '',
                         isWsTargetBefore ? 'agency-drop-target-before' : '',
                         isWsTargetAfter ? 'agency-drop-target-after' : '',
@@ -412,7 +449,7 @@ export function WorkbenchSidebar({
                                 }
                               }
                             }}
-                            aria-current={selected === workspace.id && !showingDone ? 'page' : undefined}
+                            aria-current={selected === workspace.id && !showingDone && !showingSessions ? 'page' : undefined}
                             title={workspace.cwd}
                           >
                             <StatusDot

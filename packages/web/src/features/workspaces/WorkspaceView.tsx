@@ -8,7 +8,12 @@ import {
   assignCreatedTab, swapPanes, countLeaves, createDefaultLayout, findPaneNode, getPaneNodes, moveTabBetweenPanes,
   normalizeWebTabTitle, reconcileLayout, restoreReopenedTabLayout, splitPane, closePane, updatePaneNode, updateSplitRatio, webTabProviderFor, MAX_LEAVES,
 } from '@anvilary/workbench-shared';
-import { createTabShortcutState, hasBlockingShortcutOverlay, matchesShortcutKey, type TabShortcutAction } from '@anvilary/workbench-shared/tab-shortcuts';
+import {
+  hasBlockingShortcutOverlay,
+  matchShortcutBinding,
+  type ShortcutActionId,
+} from '@anvilary/workbench-shared/shortcuts';
+import { getResolvedShortcuts, isMacPlatform, toShortcutKeyInput } from '../settings/shortcut-registry.js';
 import { terminalTabShortcutPassthrough } from '../terminals/terminal-shortcut-preference.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import type { AppSettingsApi } from '../settings/useAppSettings.js';
@@ -59,6 +64,7 @@ interface Props {
   onSaveLayout?: (workspaceId: WorkspaceId, layout: WorkspacePaneLayout) => Promise<unknown>;
   appSettings?: AppSettingsApi;
   activeWorkspace?: boolean;
+  onOpenSessionManager?: () => void;
 }
 
 const EMPTY_EDITOR_TABS: readonly EditorTab[] = [];
@@ -88,6 +94,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   onSaveLayout,
   appSettings,
   activeWorkspace = true,
+  onOpenSessionManager,
 }: Props): JSX.Element {
   const browserSettings = useBrowserSettings(appSettings);
   const { favicons, removeFavicon } = useBrowserFavicons();
@@ -781,6 +788,38 @@ export const WorkspaceView = memo(function WorkspaceView({
 
   const close = (tab: WorkspaceTab) => removeTab(tab, 'close');
   const terminate = (tab: WorkspaceTab) => removeTab(tab, 'terminate');
+  const terminalClosePolicy = appSettings?.status?.terminalClosePolicy ?? 'ask';
+
+  const requestCloseTab = useCallback((tab: WorkspaceTab) => {
+    if (closingInFlight.current.has(tab.id)) return;
+    if (closing?.id === tab.id) return;
+    if (tab.kind === 'editor' && (unsavedTabIds.has(tab.id) || editorDraftStore.isDirty(tab.id))) {
+      setClosing(tab);
+      return;
+    }
+    const isLiveNative =
+      tab.kind === 'native' && ['starting', 'running', 'stopping'].includes(tab.session.lifecycle);
+    if (isLiveNative) {
+      if (terminalClosePolicy === 'keep') {
+        void close(tab);
+      } else if (terminalClosePolicy === 'terminate') {
+        void terminate(tab);
+      } else {
+        setClosing(tab);
+      }
+      return;
+    }
+    void close(tab);
+  }, [closing?.id, terminalClosePolicy, unsavedTabIds]);
+
+  // If a session exits or closes while its running-terminal confirmation is open, dismiss stale dialog.
+  useEffect(() => {
+    if (!closing || closing.kind !== 'native') return;
+    const current = tabs.find((candidate) => candidate.id === closing.id);
+    if (!current || (current.kind === 'native' && !['starting', 'running', 'stopping'].includes(current.session.lifecycle))) {
+      setClosing(null);
+    }
+  }, [closing, tabs]);
 
   async function terminateDetachedSession(tabId: string) {
     if (!onlineRef.current || closingInFlight.current.has(tabId)) return;
@@ -906,8 +945,15 @@ export const WorkspaceView = memo(function WorkspaceView({
   const shortcutActions = useRef({
     addTerminal: () => {},
     addBrowserTab: () => {},
+    addAgent: () => {},
     reopenClosed: () => {},
     closeActive: () => {},
+    terminateActive: () => {},
+    splitVertical: () => {},
+    splitHorizontal: () => {},
+    toggleMaximize: () => {},
+    closePane: () => {},
+    openSessions: () => {},
   });
   shortcutActions.current = {
     addTerminal: () => { void add('terminal', undefined, undefined, true); },
@@ -918,106 +964,121 @@ export const WorkspaceView = memo(function WorkspaceView({
         provider: 'other',
       });
     },
+    addAgent: () => { void add('agent', undefined, undefined, true); },
     reopenClosed: () => { void reopenClosedTab(); },
     closeActive: () => {
       const currentFocusedPane = findPaneNode(layoutRef.current.tree, layoutRef.current.focusedPaneId);
       const currentTab = tabs.find((tab) => tab.id === currentFocusedPane?.selectedTabId);
       if (!currentTab) return;
-      if (currentTab.kind === 'editor' && (unsavedTabIds.has(currentTab.id) || editorDraftStore.isDirty(currentTab.id))) {
-        setClosing(currentTab);
-      } else {
-        void close(currentTab);
+      requestCloseTab(currentTab);
+    },
+    terminateActive: () => {
+      const currentFocusedPane = findPaneNode(layoutRef.current.tree, layoutRef.current.focusedPaneId);
+      const currentTab = tabs.find((tab) => tab.id === currentFocusedPane?.selectedTabId);
+      if (currentTab?.kind === 'native' && ['starting', 'running', 'stopping'].includes(currentTab.session.lifecycle)) {
+        void terminate(currentTab);
       }
     },
+    splitVertical: () => { handleSplit(layoutRef.current.focusedPaneId, 'row'); },
+    splitHorizontal: () => { handleSplit(layoutRef.current.focusedPaneId, 'column'); },
+    toggleMaximize: () => { handleToggleMaximize(layoutRef.current.focusedPaneId); },
+    closePane: () => { void handleClosePane(layoutRef.current.focusedPaneId); },
+    openSessions: () => { onOpenSessionManager?.(); },
   };
 
   useEffect(() => {
     if (!activeWorkspace) return;
-    const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-    const tabShortcuts = createTabShortcutState({ isMac });
-    const dispatchTabShortcut = (action: TabShortcutAction | null) => {
-      if (action === 'new-tab-shortcut') shortcutActions.current.addTerminal();
-      else if (action === 'new-browser-tab-shortcut') shortcutActions.current.addBrowserTab();
-      else if (action === 'reopen-tab-shortcut') shortcutActions.current.reopenClosed();
-      else if (action === 'close-shortcut') shortcutActions.current.closeActive();
+    const isMac = isMacPlatform();
+    const WORKSPACE_SHORTCUT_IDS: readonly ShortcutActionId[] = [
+      'tabs.newTerminal',
+      'tabs.newBrowser',
+      'tabs.reopenClosed',
+      'tabs.close',
+      'panes.splitVertical',
+      'panes.splitHorizontal',
+      'panes.toggleMaximize',
+      'panes.close',
+      'sessions.newAgent',
+      'sessions.terminateActive',
+      'sessions.openManager',
+    ];
+    const dispatchWorkspaceShortcut = (actionId: ShortcutActionId | string) => {
+      switch (actionId) {
+        case 'tabs.newTerminal':
+        case 'new-tab-shortcut':
+          shortcutActions.current.addTerminal();
+          break;
+        case 'tabs.newBrowser':
+        case 'new-browser-tab-shortcut':
+          shortcutActions.current.addBrowserTab();
+          break;
+        case 'tabs.reopenClosed':
+        case 'reopen-tab-shortcut':
+          shortcutActions.current.reopenClosed();
+          break;
+        case 'tabs.close':
+        case 'close-shortcut':
+          shortcutActions.current.closeActive();
+          break;
+        case 'panes.splitVertical':
+          shortcutActions.current.splitVertical();
+          break;
+        case 'panes.splitHorizontal':
+          shortcutActions.current.splitHorizontal();
+          break;
+        case 'panes.toggleMaximize':
+          shortcutActions.current.toggleMaximize();
+          break;
+        case 'panes.close':
+          shortcutActions.current.closePane();
+          break;
+        case 'sessions.newAgent':
+          shortcutActions.current.addAgent();
+          break;
+        case 'sessions.terminateActive':
+          shortcutActions.current.terminateActive();
+          break;
+        case 'sessions.openManager':
+          shortcutActions.current.openSessions();
+          break;
+      }
     };
-    const toShortcutInput = (type: 'keyDown' | 'keyUp', event: KeyboardEvent) => ({
-      type,
-      key: event.key,
-      code: event.code,
-      control: event.ctrlKey,
-      meta: event.metaKey,
-      shift: event.shiftKey,
-      alt: event.altKey,
-      altGraph: Boolean(event.getModifierState?.('AltGraph')),
-      repeat: event.repeat,
-    });
-    const shouldPassthroughTerminalTabShortcut = (event: KeyboardEvent) => {
-      if (event.shiftKey || !terminalTabShortcutPassthrough()) return false;
+    const shouldPassthroughTerminalTabShortcut = (actionId: ShortcutActionId, event: KeyboardEvent) => {
+      if ((actionId !== 'tabs.newTerminal' && actionId !== 'tabs.close') || !terminalTabShortcutPassthrough()) {
+        return false;
+      }
       const targetEl = event.target instanceof Element
         ? event.target
         : (document.activeElement instanceof Element ? document.activeElement : null);
-      if (!targetEl?.closest('.xterm, .xterm-helper-textarea')) return false;
-      const key = event.key.toLowerCase();
-      return matchesShortcutKey(key, event.code, 't', 'KeyT') || matchesShortcutKey(key, event.code, 'w', 'KeyW');
+      return Boolean(targetEl?.closest('.xterm, .xterm-helper-textarea'));
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) {
-        tabShortcuts.reset();
+      if (event.isComposing || event.keyCode === 229 || hasBlockingShortcutOverlay()) {
         return;
       }
-      if (hasBlockingShortcutOverlay() || shouldPassthroughTerminalTabShortcut(event)) {
-        tabShortcuts.reset();
+      const resolved = getResolvedShortcuts();
+      const input = toShortcutKeyInput('keyDown', event);
+      for (const actionId of WORKSPACE_SHORTCUT_IDS) {
+        const binding = resolved[actionId];
+        if (!binding || !matchShortcutBinding(input, binding, isMac)) continue;
+        if (shouldPassthroughTerminalTabShortcut(actionId, event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchWorkspaceShortcut(actionId);
         return;
       }
-      const result = tabShortcuts.handleEvent(toShortcutInput('keyDown', event));
-      if (!result.matched) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dispatchTabShortcut(result.action);
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) {
-        tabShortcuts.reset();
-        return;
-      }
-      if (hasBlockingShortcutOverlay() || shouldPassthroughTerminalTabShortcut(event)) {
-        tabShortcuts.reset();
-        return;
-      }
-      const result = tabShortcuts.handleEvent(toShortcutInput('keyUp', event));
-      if (result.action) {
-        dispatchTabShortcut(result.action);
-      }
-    };
-    const resetChord = () => tabShortcuts.reset();
-    const onVisibilityChange = () => {
-      if (document.hidden) tabShortcuts.reset();
     };
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('blur', resetChord);
-    window.addEventListener('pointerdown', resetChord, true);
-    window.addEventListener('focusin', resetChord, true);
-    document.addEventListener('visibilitychange', onVisibilityChange);
     const offBridge = window.workbench?.subscribe((state) => {
-      if (state.type === 'reset-tab-shortcuts') {
-        tabShortcuts.reset();
-        return;
-      }
       if (hasBlockingShortcutOverlay()) return;
-      if (state.type === 'new-tab-shortcut') shortcutActions.current.addTerminal();
-      else if (state.type === 'new-browser-tab-shortcut') shortcutActions.current.addBrowserTab();
-      else if (state.type === 'reopen-tab-shortcut') shortcutActions.current.reopenClosed();
+      if (state.type === 'shortcut-action' && state.actionId) {
+        dispatchWorkspaceShortcut(state.actionId);
+      } else if (state.type === 'new-tab-shortcut' || state.type === 'new-browser-tab-shortcut' || state.type === 'reopen-tab-shortcut') {
+        dispatchWorkspaceShortcut(state.type);
+      }
     });
     return () => {
-      tabShortcuts.reset();
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
-      window.removeEventListener('blur', resetChord);
-      window.removeEventListener('pointerdown', resetChord, true);
-      window.removeEventListener('focusin', resetChord, true);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
       offBridge?.();
     };
   }, [activeWorkspace]);
@@ -1067,13 +1128,7 @@ export const WorkspaceView = memo(function WorkspaceView({
           onSinglePane={handleSinglePane}
           showSinglePane={leafCount > 1}
           onSelectTab={handleSelectTab}
-          onCloseTab={(tab) => {
-            if (tab.kind === 'editor' && (unsavedTabIds.has(tab.id) || editorDraftStore.isDirty(tab.id))) {
-              setClosing(tab);
-            } else {
-              void close(tab);
-            }
-          }}
+          onCloseTab={requestCloseTab}
           onTerminateTab={(tab) => {
             void terminate(tab);
           }}
@@ -1164,7 +1219,7 @@ export const WorkspaceView = memo(function WorkspaceView({
         onError={setError}
         onCloseTab={(tab) => {
           const match = tabs.find((item) => item.id === tab.id);
-          if (match) void close(match);
+          if (match) requestCloseTab(match);
         }}
         onMoveNext={(tabId) => {
           const panes = getPaneNodes(layoutRef.current.tree);
@@ -1206,6 +1261,7 @@ export const WorkspaceView = memo(function WorkspaceView({
         onChangeFilePathInput={setFilePathInput}
         onDismiss={dismissSessionDialogs}
         onConfirmClose={(tab) => void close(tab)}
+        onTerminateClose={(tab) => void terminate(tab)}
         onConfirmOpenFile={(filePath, paneId) => openEditorFile(filePath, paneId)}
       />
 

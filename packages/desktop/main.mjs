@@ -53,6 +53,7 @@ async function start() {
   registerCommandRouter({
     ipcMain, win, dialog, backend, controller, performance, hardwareAcceleration,
     clipboardCommands: createClipboardCommands({ clipboard, ClipboardItem }),
+    desktopShortcut,
   });
   const webauthn = isWebAuthnEnabled
     ? registerWebAuthnIpc({

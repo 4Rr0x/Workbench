@@ -81,6 +81,10 @@ export class AppSettingsService extends EventEmitter {
           : {}),
         unloadInactiveAiTabsUnderPressure: settings.browser.unloadInactiveAiTabsUnderPressure === true,
       },
+      terminalClosePolicy: settings.terminalClosePolicy,
+      shortcuts: Object.fromEntries(
+        Object.entries(settings.shortcuts ?? {}).map(([k, v]) => [k, v ? { ...v } : null]),
+      ),
     };
   }
 
@@ -95,6 +99,8 @@ export class AppSettingsService extends EventEmitter {
       ...(change.disabledAgents !== undefined ? { agents: { disabled: change.disabledAgents } } : {}),
       ...(change.browser !== undefined ? { browser: change.browser } : {}),
       ...(change.customDictionary !== undefined ? { customDictionary: change.customDictionary } : {}),
+      ...(change.terminalClosePolicy !== undefined ? { terminalClosePolicy: change.terminalClosePolicy } : {}),
+      ...(change.shortcuts !== undefined ? { shortcuts: change.shortcuts } : {}),
     });
     const after = this.currentShell();
     if (after !== before) this.options.onShellChange(after);

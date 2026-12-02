@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgencyProject, AgencyWorkspace, ProjectId, WorkspaceId, AgentInfo, ServerMessage } from '@anvilary/workbench-shared';
+import type { AgencyProject, AgencyRuntimeSession, AgencyWorkspace, ProjectId, WorkspaceId, AgentInfo, ServerMessage, TerminalDescriptor } from '@anvilary/workbench-shared';
+import { hasBlockingShortcutOverlay } from '@anvilary/workbench-shared/shortcuts';
 import { DEFAULT_BROWSER_PROFILE_ID, resolveEffectiveBrowserProfileId } from '@anvilary/workbench-shared';
 import type { AgentConnection } from '../connection/connection.js';
 import { WorkbenchSidebar, WorkspaceDoneView, AgencyBrand } from '../features/navigation/WorkbenchSidebar.js';
+import { SessionManagerView } from '../features/sessions/SessionManagerView.js';
+import { getActionShortcutLabel, matchesResolvedShortcut, setActiveShortcutOverrides, useResolvedShortcuts } from '../features/settings/shortcut-registry.js';
 import { WorkspaceCreator, AgencyProjectCreator } from '../features/workspaces/WorkspaceCreator.js';
 import { WorkspaceView } from '../features/workspaces/WorkspaceView.js';
 import { useWorkbenchStore } from '../features/workspaces/useWorkbenchStore.js';
@@ -107,6 +110,7 @@ interface WorkspaceSlotProps {
   notificationStore: any;
   savedLayout?: any;
   saveLayout?: (workspaceId: WorkspaceId, layout: any) => Promise<unknown>;
+  onOpenSessionManager?: () => void;
 }
 
 const WorkspaceSlot = memo(function WorkspaceSlot({
@@ -135,6 +139,7 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
   notificationStore,
   savedLayout,
   saveLayout,
+  onOpenSessionManager,
 }: WorkspaceSlotProps): JSX.Element {
   const browserProfileId = useMemo(
     () => resolveEffectiveBrowserProfileId(ws, project, browserProfiles),
@@ -190,6 +195,7 @@ const WorkspaceSlot = memo(function WorkspaceSlot({
         savedLayout={savedLayout}
         onSaveLayout={saveLayout}
         onClearLaunchError={onClearLaunchError}
+        onOpenSessionManager={onOpenSessionManager}
       />
     </div>
   );
@@ -256,24 +262,77 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
   useBrowserSettings(appSettings);
   const terminalTheme = useTerminalTheme('dark');
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [terminalsById, setTerminalsById] = useState<Record<string, TerminalDescriptor>>({});
+  const resolvedShortcuts = useResolvedShortcuts();
+
+  useEffect(() => {
+    const overrides = appSettings.status?.shortcuts ?? {};
+    setActiveShortcutOverrides(overrides);
+    void window.workbench?.command({ type: 'set-shortcuts', overrides }).catch(() => {});
+  }, [appSettings.status?.shortcuts]);
 
   useEffect(() => {
     return connection.onMessage((message: ServerMessage) => {
       if ((message.type === 'hello' || message.type === 'agents') && message.agents) {
         setAgents(message.agents);
+      } else if (message.type === 'terminal.list') {
+        const next: Record<string, TerminalDescriptor> = {};
+        for (const tDesc of message.terminals) {
+          next[tDesc.terminalId] = tDesc;
+        }
+        setTerminalsById(next);
+      } else if (message.type === 'terminal.exit') {
+        setTerminalsById((prev) => {
+          const existing = prev[message.terminalId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [message.terminalId]: { ...existing, alive: false, exitCode: message.exitCode, launchedAt: null, pid: null },
+          };
+        });
+      } else if (message.type === 'terminal.closed') {
+        setTerminalsById((prev) => {
+          if (!(message.terminalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[message.terminalId];
+          return next;
+        });
       }
     });
   }, [connection]);
 
   useEffect(() => {
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+      if (event.isComposing || event.keyCode === 229 || hasBlockingShortcutOverlay()) return;
+      if (matchesResolvedShortcut('general.openSettings', event)) {
         event.preventDefault();
+        event.stopPropagation();
         setSettingsOpen((prev) => !prev);
+      } else if (matchesResolvedShortcut('general.toggleSidebar', event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSidebarOpen((prev) => !prev);
+      } else if (matchesResolvedShortcut('sessions.openManager', event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setShowingSessions((prev) => !prev);
+        setShowingDone(false);
       }
     };
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    window.addEventListener('keydown', handleGlobalKeyDown, true);
+    const offBridge = window.workbench?.subscribe((state) => {
+      if (state.type !== 'shortcut-action' || hasBlockingShortcutOverlay()) return;
+      if (state.actionId === 'general.openSettings') setSettingsOpen((prev) => !prev);
+      else if (state.actionId === 'general.toggleSidebar') setSidebarOpen((prev) => !prev);
+      else if (state.actionId === 'sessions.openManager') {
+        setShowingSessions((prev) => !prev);
+        setShowingDone(false);
+      }
+    });
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown, true);
+      offBridge?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -289,6 +348,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
   const [desktopPermission, setDesktopPermission] = useState<DesktopPermission>(readDesktopPermission);
   const [selectedId, setSelectedId] = useState<WorkspaceId | null>(() => { try { return localStorage.getItem('agency-ui.selected-workspace.v1') as WorkspaceId | null; } catch { return null; } });
   const [showingDone, setShowingDone] = useState(false);
+  const [showingSessions, setShowingSessions] = useState(false);
   const notificationStore = useNotificationStore(agencyTransport, store.request, notificationsEnabled, {
     activeWorkspaceId: selectedId,
     showingDone,
@@ -374,7 +434,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
     }
   }, [notice, data.workspaces, data.sessions, data.profiles, notificationStore]);
 
-  const selected = !showingDone ? data.workspaces.find((ws) => ws.id === selectedId && ws.status === 'active') : undefined;
+  const selected = !showingDone && !showingSessions ? data.workspaces.find((ws) => ws.id === selectedId && ws.status === 'active') : undefined;
   useEffect(() => { try { if (selectedId) localStorage.setItem('agency-ui.selected-workspace.v1', selectedId); } catch {} }, [selectedId]);
   const selectedProject = data.projects.find((project) => project.id === selected?.projectId);
   useEffect(() => { try { localStorage.setItem('agency-ui.sidebar-open.v1', String(sidebarOpen)); } catch {} }, [sidebarOpen]);
@@ -680,7 +740,10 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
               browserProfiles={data.browserProfiles}
               selected={selectedId}
               showingDone={showingDone}
-              onSelect={(id) => { setSelectedId(id); setShowingDone(false); }}
+              showingSessions={showingSessions}
+              onSelect={(id) => { setSelectedId(id); setShowingDone(false); setShowingSessions(false); }}
+              onDoneView={() => { setShowingDone(true); setShowingSessions(false); }}
+              onSessionsView={() => { setShowingSessions(true); setShowingDone(false); }}
               onCreate={openCreator}
               onCreateProject={() => setCreatingProject(true)}
               onDone={(ws) => { void markDone(ws); }}
@@ -751,7 +814,9 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                 <span className="agency-breadcrumb-path" title={selected.cwd}>{selected.cwd}</span>
               </>
             ) : (
-              <span className="agency-breadcrumb-fallback">{showingDone ? t('agency.ui.done') : t('agency.ui.agencyUI')}</span>
+              <span className="agency-breadcrumb-fallback">
+                {showingSessions ? t('sessions.manager.navLabel') : showingDone ? t('agency.ui.done') : t('agency.ui.agencyUI')}
+              </span>
             )}
           </nav>
           <span className="agency-flex-spacer" />
@@ -855,6 +920,9 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                   }}
                 >
                   <span className="wb-menu-item-text">{t('settings.open')}</span>
+                  {getActionShortcutLabel('general.openSettings', resolvedShortcuts) && (
+                    <span className="wb-menu-shortcut">{getActionShortcutLabel('general.openSettings', resolvedShortcuts)}</span>
+                  )}
                 </button>
               </div>
             )}
@@ -901,7 +969,70 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
           </div>
         ) : (
           <>
-            {showingDone ? (
+            {showingSessions ? (
+              <SessionManagerView
+                projects={data.projects}
+                workspaces={data.workspaces}
+                sessions={data.sessions}
+                profiles={data.profiles}
+                terminalsById={terminalsById}
+                online={online && synchronized}
+                onFocusTab={async (workspaceId, tabId) => {
+                  setShowingSessions(false);
+                  await handleNotificationNavigate({ workspaceId, tabId });
+                }}
+                onReopenSession={async (session: AgencyRuntimeSession) => {
+                  if (!session.tab) return;
+                  await store.request({ type: 'agency.tab.reopen', workspaceId: session.workspaceId, tabId: session.tab.id });
+                  setShowingSessions(false);
+                  await handleNotificationNavigate({ workspaceId: session.workspaceId, tabId: session.tab.id });
+                }}
+                onTerminateSession={async (session: AgencyRuntimeSession) => {
+                  if (!session.tab) return;
+                  await store.request({
+                    type: 'agency.tab.action',
+                    workspaceId: session.workspaceId,
+                    tabId: session.tab.id,
+                    action: 'terminate',
+                  });
+                }}
+                onViewHistory={async (session: AgencyRuntimeSession) => {
+                  if (!session.tab) return;
+                  if (session.tab.closedAt) {
+                    await store.request({ type: 'agency.tab.reopen', workspaceId: session.workspaceId, tabId: session.tab.id });
+                  }
+                  setShowingSessions(false);
+                  await handleNotificationNavigate({ workspaceId: session.workspaceId, tabId: session.tab.id });
+                }}
+                onRecoverSession={async (session: AgencyRuntimeSession) => {
+                  if (session.kind === 'agent' && session.tab) {
+                    if (session.tab.closedAt) {
+                      await store.request({ type: 'agency.tab.reopen', workspaceId: session.workspaceId, tabId: session.tab.id });
+                    }
+                    await store.request({
+                      type: 'agency.tab.action',
+                      workspaceId: session.workspaceId,
+                      tabId: session.tab.id,
+                      action: 'resume',
+                    });
+                    setShowingSessions(false);
+                    await handleNotificationNavigate({ workspaceId: session.workspaceId, tabId: session.tab.id });
+                  } else {
+                    const created = await store.request({
+                      type: 'agency.session.create',
+                      workspaceId: session.workspaceId,
+                      kind: 'terminal',
+                      cols: 100,
+                      rows: 30,
+                    });
+                    if (created.type === 'agency.session.created' && created.session.tab) {
+                      setShowingSessions(false);
+                      await handleNotificationNavigate({ workspaceId: session.workspaceId, tabId: created.session.tab.id });
+                    }
+                  }
+                }}
+              />
+            ) : showingDone ? (
               <WorkspaceDoneView
                 workspaces={data.workspaces}
                 projects={data.projects}
@@ -923,7 +1054,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
               </div>
             ) : null}
             {mountedWorkspaces.map((ws) => {
-              const isSelectedWorkspace = !showingDone && selected?.id === ws.id;
+              const isSelectedWorkspace = !showingDone && !showingSessions && selected?.id === ws.id;
               const project = data.projects.find((p) => p.id === ws.projectId);
               return (
                 <WorkspaceSlot
@@ -953,6 +1084,10 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                   notificationStore={notificationStore}
                   savedLayout={data.layouts?.[ws.id]}
                   saveLayout={store.saveLayout}
+                  onOpenSessionManager={() => {
+                    setShowingSessions(true);
+                    setShowingDone(false);
+                  }}
                 />
               );
             })}

@@ -19,21 +19,25 @@
  */
 
 import { useEffect } from 'react';
-import type { AgentInfo } from '@anvilary/workbench-shared';
+import type { AgentInfo, ShortcutOverrides } from '@anvilary/workbench-shared';
+import {
+  formatShortcutBinding,
+  resolveShortcutBindings,
+  SHORTCUT_ACTIONS,
+} from '@anvilary/workbench-shared/shortcuts';
 import { AGENT_UI, composerShortcuts, type Shortcut } from '../agents/agent-ui.js';
 import { t } from '../../i18n/index.js';
 import { tRich } from '../../i18n/rich.js';
+import { SHORTCUT_ACTION_LABEL_KEYS } from './shortcut-registry.js';
 import { SUPPORT_URL } from './support.js';
 
-/** Los atajos de la app. Una funcion y no una constante: se traducen al leerlos. */
-function appShortcuts(): readonly Shortcut[] {
-  return [
-    { keys: 'Alt + T', description: t('shortcuts.app.newTab') },
-    { keys: 'Alt + W', description: t('shortcuts.app.closeTab') },
-    { keys: 'Alt + ← / →', description: t('shortcuts.app.switchTab') },
-    { keys: 'Alt + P', description: t('shortcuts.app.togglePanel') },
-    { keys: 'Shift + Tab', description: t('shortcuts.app.previousTab') },
-  ];
+function appShortcuts(overrides?: ShortcutOverrides): readonly Shortcut[] {
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  const resolved = resolveShortcutBindings(overrides ?? {});
+  return SHORTCUT_ACTIONS.filter((action) => resolved[action.id] !== null).map((action) => ({
+    keys: formatShortcutBinding(resolved[action.id], isMac),
+    description: t(SHORTCUT_ACTION_LABEL_KEYS[action.id]),
+  }));
 }
 
 /*
@@ -53,10 +57,11 @@ interface ShortcutsDialogProps {
    * ahi no se dibuja la seccion de la terminal: no hay de quien hablar.
    */
   agent: AgentInfo | null;
+  shortcuts?: ShortcutOverrides;
   onClose: () => void;
 }
 
-export function ShortcutsDialog({ agent, onClose }: ShortcutsDialogProps): JSX.Element {
+export function ShortcutsDialog({ agent, shortcuts, onClose }: ShortcutsDialogProps): JSX.Element {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
@@ -88,7 +93,7 @@ export function ShortcutsDialog({ agent, onClose }: ShortcutsDialogProps): JSX.E
 
         <div className="modal-body">
           <h3 className="modal-section">{t('shortcuts.section.app')}</h3>
-          <ShortcutList shortcuts={appShortcuts()} />
+          <ShortcutList shortcuts={appShortcuts(shortcuts)} />
 
           <h3 className="modal-section">{t('shortcuts.section.composer')}</h3>
           <ShortcutList

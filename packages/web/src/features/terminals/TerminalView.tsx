@@ -6,7 +6,12 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Terminal } from '@xterm/xterm';
 import { TerminalOutput } from './terminal-output.js';
 import type { TerminalId } from '@anvilary/workbench-shared';
-import { hasBlockingShortcutOverlay, matchesShortcutKey } from '@anvilary/workbench-shared/tab-shortcuts';
+import {
+  hasBlockingShortcutOverlay,
+  matchShortcutBinding,
+  type ShortcutActionId,
+} from '@anvilary/workbench-shared/shortcuts';
+import { getResolvedShortcuts, isMacPlatform, toShortcutKeyInput } from '../settings/shortcut-registry.js';
 import { readClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
@@ -733,23 +738,47 @@ export function TerminalView({
     };
     gestureTarget?.addEventListener('blur', leaveTerminal);
 
+    const APP_PASSTHROUGH_CHECK_ACTIONS: readonly ShortcutActionId[] = [
+      'general.openSettings',
+      'general.toggleSidebar',
+      'tabs.newTerminal',
+      'tabs.newBrowser',
+      'tabs.close',
+      'tabs.reopenClosed',
+      'tabs.next',
+      'tabs.previous',
+      'panes.splitVertical',
+      'panes.splitHorizontal',
+      'panes.toggleMaximize',
+      'panes.close',
+      'sessions.openManager',
+      'sessions.newAgent',
+      'sessions.terminateActive',
+    ];
+
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown' || event.isComposing || event.keyCode === 229 ||
-          !activeRef.current || document.activeElement !== gestureTarget || event.altKey) return true;
+          !activeRef.current || document.activeElement !== gestureTarget) return true;
 
-      const isCtrl = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
-      // Chrome-style tab shortcuts (Ctrl+W, Ctrl+T, Ctrl+Shift+T) must not leak ^W/^T into the PTY.
-      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-      const primaryTabMod = (event.ctrlKey && !event.metaKey) || (isMac && event.metaKey && !event.ctrlKey);
-      const altGr = event.altKey || Boolean(event.getModifierState?.('AltGraph'));
-      const isW = matchesShortcutKey(key, event.code, 'w', 'KeyW');
-      const isT = matchesShortcutKey(key, event.code, 't', 'KeyT');
-      if (primaryTabMod && !altGr && ((isW && !event.shiftKey) || isT)) {
-        if (event.shiftKey || !terminalTabShortcutPassthrough()) {
+      const resolved = getResolvedShortcuts();
+      const isMac = isMacPlatform();
+      const input = toShortcutKeyInput('keyDown', event);
+
+      for (const actionId of APP_PASSTHROUGH_CHECK_ACTIONS) {
+        const binding = resolved[actionId];
+        if (!binding) continue;
+        if (matchShortcutBinding(input, binding, isMac)) {
+          if ((actionId === 'tabs.newTerminal' || actionId === 'tabs.close') && terminalTabShortcutPassthrough()) {
+            return true;
+          }
           return false;
         }
       }
+
+      if (event.altKey) return true;
+
+      const isCtrl = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
 
       const consume = () => {
         event.preventDefault();
@@ -770,20 +799,26 @@ export function TerminalView({
         }
         if (cancelled) return consume();
       }
-      if (isCtrl && key === 'a' && (event.shiftKey || !terminalCtrlAPassthrough())) {
+      if (
+        matchShortcutBinding(input, resolved['terminal.selectAll'], isMac) ||
+        (isCtrl && !event.shiftKey && key === 'a' && !terminalCtrlAPassthrough())
+      ) {
         clipboard.selectAll();
         return consume();
       }
-      if (isCtrl && event.shiftKey && key === 'f') {
+      if (matchShortcutBinding(input, resolved['terminal.find'], isMac)) {
         setSearch(clipboard.searchQuery());
         return consume();
       }
-      if (isCtrl && key === 'c' && (event.shiftKey ||
-          (terminal.buffer.active.type === 'normal' && terminal.modes.mouseTrackingMode === 'none' && clipboard.hasSelection()))) {
+      if (
+        matchShortcutBinding(input, resolved['terminal.copy'], isMac) ||
+        (isCtrl && !event.shiftKey && key === 'c' &&
+          terminal.buffer.active.type === 'normal' && terminal.modes.mouseTrackingMode === 'none' && clipboard.hasSelection())
+      ) {
         clipboard.copySelection();
         return consume();
       }
-      if (isCtrl && event.shiftKey && key === 'v') {
+      if (matchShortcutBinding(input, resolved['terminal.paste'], isMac)) {
         void readClipboard(connection.isRemoteClient?.() ?? false).then(text => {
           if (text && activeRef.current && terminalRef.current === terminal && document.activeElement === gestureTarget) {
             markKeyboardGesture();

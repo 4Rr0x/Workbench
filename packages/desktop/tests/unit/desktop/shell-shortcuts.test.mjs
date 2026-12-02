@@ -16,6 +16,8 @@ function makeHarness() {
   return {
     sent,
     reset: () => shortcut.reset(),
+    setOverrides: (overrides) => shortcut.setOverrides(overrides),
+    getResolved: () => shortcut.getResolved(),
     trigger: (input, context) => {
       let prevented = false;
       shortcut({ preventDefault: () => { prevented = true; } }, {
@@ -33,87 +35,58 @@ function makeHarness() {
   };
 }
 
-test('createDesktopShortcut dispatches Ctrl+W, Ctrl+T (on release), Ctrl+T+W, Ctrl+Shift+T, Ctrl+Tab and F11', () => {
+test('createDesktopShortcut dispatches single-combo defaults for WebContentsView, Ctrl+Tab, and F11', () => {
   const h = makeHarness();
 
-  // Ctrl+W closes immediately
-  assert.equal(h.trigger({ control: true, key: 'w', code: 'KeyW' }), false);
-  assert.equal(h.trigger({ type: 'keyUp', control: true, key: 'w', code: 'KeyW' }), false);
-
-  // Ctrl+T opens a terminal on keyUp without calling preventDefault
-  assert.equal(h.trigger({ control: true, key: 't', code: 'KeyT' }), false);
-  assert.equal(h.sent.length, 1);
-  h.trigger({ type: 'keyUp', control: true, key: 't', code: 'KeyT' });
-  h.trigger({ type: 'keyUp', control: false, key: 'Control', code: 'ControlLeft' });
-  assert.equal(h.sent.length, 2);
-
-  // Hold Ctrl+T and press W -> opens browser tab ONLY, never opens a terminal on release
-  h.trigger({ control: true, key: 'Control', code: 'ControlLeft' });
-  h.trigger({ control: true, key: 't', code: 'KeyT' });
-  h.trigger({ control: true, key: 'w', code: 'KeyW' });
-  h.trigger({ type: 'keyUp', control: true, key: 'w', code: 'KeyW' });
-  h.trigger({ type: 'keyUp', control: true, key: 't', code: 'KeyT' });
-  h.trigger({ type: 'keyUp', control: false, key: 'Control', code: 'ControlLeft' });
-
-  // Ctrl+Shift+T, Ctrl+Tab, F11
-  h.trigger({ control: true, shift: true, key: 'T', code: 'KeyT' });
-  h.trigger({ type: 'keyUp', control: true, shift: true, key: 'T', code: 'KeyT' });
+  assert.equal(h.trigger({ control: true, key: 'w', code: 'KeyW' }), true);
+  assert.equal(h.trigger({ control: true, key: 't', code: 'KeyT' }), true);
+  assert.equal(h.trigger({ control: true, shift: true, key: 'B', code: 'KeyB' }), true);
+  assert.equal(h.trigger({ control: true, shift: true, key: 'T', code: 'KeyT' }), true);
   assert.equal(h.trigger({ control: true, key: 'Tab' }), true);
   assert.equal(h.trigger({ control: true, shift: true, key: 'Tab' }), true);
+  assert.equal(h.trigger({ control: true, key: 'PageDown' }), true);
+  assert.equal(h.trigger({ control: true, shift: false, key: 'PageUp' }), true);
   assert.equal(h.trigger({ key: 'F11' }), true);
   assert.equal(h.isFullscreen(), true);
 
   assert.deepEqual(h.sent, [
-    { type: 'close-shortcut' },
-    { type: 'new-tab-shortcut' },
-    { type: 'new-browser-tab-shortcut' },
-    { type: 'reopen-tab-shortcut' },
+    { type: 'shortcut-action', actionId: 'tabs.close' },
+    { type: 'shortcut-action', actionId: 'tabs.newTerminal' },
+    { type: 'shortcut-action', actionId: 'tabs.newBrowser' },
+    { type: 'shortcut-action', actionId: 'tabs.reopenClosed' },
+    { type: 'tab-shortcut', direction: 1 },
+    { type: 'tab-shortcut', direction: -1 },
     { type: 'tab-shortcut', direction: 1 },
     { type: 'tab-shortcut', direction: -1 },
   ]);
 });
 
-test('createDesktopShortcut handles alternate modifier release orders, auto-repeat, and focus resets', () => {
+test('createDesktopShortcut supports customized overrides, disabled bindings, and reset to defaults', () => {
   const h = makeHarness();
 
-  // Ctrl released BEFORE T during Ctrl+T -> opens terminal on Control keyUp, not again on T keyUp
-  h.trigger({ control: true, key: 'Control', code: 'ControlLeft' });
-  h.trigger({ control: true, key: 't', code: 'KeyT' });
-  h.trigger({ isAutoRepeat: true, control: true, key: 't', code: 'KeyT' });
-  h.trigger({ type: 'keyUp', control: false, key: 'Control', code: 'ControlLeft' });
-  h.trigger({ type: 'keyUp', control: false, key: 't', code: 'KeyT' });
-  assert.deepEqual(h.sent, [{ type: 'new-tab-shortcut' }]);
+  h.setOverrides({
+    'tabs.newBrowser': { key: 'B', code: 'KeyB', alt: true, primary: false, shift: false },
+    'tabs.close': null,
+  });
 
-  // Ctrl+T+W with Control released before W and T -> 1 browser tab, 0 terminals, no stuck state
-  h.sent.length = 0;
-  h.trigger({ control: true, key: 'Control', code: 'ControlLeft' });
-  h.trigger({ control: true, key: 't', code: 'KeyT' });
-  h.trigger({ control: true, key: 'w', code: 'KeyW' });
-  h.trigger({ isAutoRepeat: true, control: true, key: 'w', code: 'KeyW' });
-  h.trigger({ type: 'keyUp', control: false, key: 'Control', code: 'ControlLeft' });
-  h.trigger({ type: 'keyUp', control: false, key: 't', code: 'KeyT' });
-  h.trigger({ type: 'keyUp', control: false, key: 'w', code: 'KeyW' });
-  assert.deepEqual(h.sent, [{ type: 'new-browser-tab-shortcut' }]);
-
-  // Subsequent Ctrl+W works cleanly after chord
-  h.trigger({ control: true, key: 'w', code: 'KeyW' });
-  h.trigger({ type: 'keyUp', control: true, key: 'w', code: 'KeyW' });
-  assert.deepEqual(h.sent, [{ type: 'new-browser-tab-shortcut' }, { type: 'close-shortcut' }]);
-
-  // Focus change / reset during held Ctrl+T cancels pending terminal
-  h.sent.length = 0;
-  h.trigger({ control: true, key: 't', code: 'KeyT' }, { source: 'view', sourceId: 1 });
-  h.reset();
-  h.trigger({ type: 'keyUp', control: true, key: 't', code: 'KeyT' }, { source: 'view', sourceId: 1 });
+  // Old Ctrl+Shift+B and Ctrl+W no longer fire
+  assert.equal(h.trigger({ control: true, shift: true, key: 'B', code: 'KeyB' }), false);
+  assert.equal(h.trigger({ control: true, key: 'w', code: 'KeyW' }), false);
   assert.deepEqual(h.sent, []);
 
-  // Cross-view source change during held Ctrl+T also cancels pending terminal
-  h.trigger({ control: true, key: 't', code: 'KeyT' }, { source: 'view', sourceId: 1 });
-  h.trigger({ type: 'keyUp', control: true, key: 't', code: 'KeyT' }, { source: 'view', sourceId: 2 });
-  assert.deepEqual(h.sent, []);
+  // Custom Alt+B fires tabs.newBrowser
+  assert.equal(h.trigger({ alt: true, key: 'b', code: 'KeyB' }), true);
+  assert.deepEqual(h.sent, [{ type: 'shortcut-action', actionId: 'tabs.newBrowser' }]);
+
+  // Resetting overrides restores default bindings
+  h.sent.length = 0;
+  h.setOverrides({});
+  assert.equal(h.trigger({ alt: true, key: 'b', code: 'KeyB' }), false);
+  assert.equal(h.trigger({ control: true, shift: true, key: 'B', code: 'KeyB' }), true);
+  assert.deepEqual(h.sent, [{ type: 'shortcut-action', actionId: 'tabs.newBrowser' }]);
 });
 
-test('createDesktopShortcut ignores AltGr, autoRepeat, unrelated keys, and window-source T/W', () => {
+test('createDesktopShortcut enforces AltGr/autoRepeat/interrupt guards, layout rules, and window delegation', () => {
   const h = makeHarness();
 
   assert.equal(h.trigger({ type: 'keyUp', control: true, key: 'w' }), false);
@@ -127,10 +100,11 @@ test('createDesktopShortcut ignores AltGr, autoRepeat, unrelated keys, and windo
   assert.equal(h.trigger({ control: true, key: 'c' }), false);
   assert.equal(h.trigger({ control: true, shift: true, key: 'c' }), false);
 
-  // Window source delegates T/W to renderer DOM while keeping F11/Ctrl+Tab and resetting renderer chord state
+  // Window source delegates customizable tab/pane/workspace actions to renderer DOM while keeping F11/Ctrl+Tab
   h.sent.length = 0;
-  h.trigger({ control: true, key: 't', code: 'KeyT' }, { source: 'window', sourceId: 9 });
-  h.trigger({ type: 'keyUp', control: true, key: 't', code: 'KeyT' }, { source: 'window', sourceId: 9 });
+  assert.equal(h.trigger({ control: true, key: 't', code: 'KeyT' }, { source: 'window', sourceId: 9 }), false);
+  assert.equal(h.trigger({ control: true, shift: true, key: 'B', code: 'KeyB' }, { source: 'window', sourceId: 9 }), false);
+  assert.equal(h.trigger({ control: true, key: 'w', code: 'KeyW' }, { source: 'window', sourceId: 9 }), false);
   assert.deepEqual(h.sent, []);
   assert.equal(h.trigger({ control: true, key: 'Tab' }, { source: 'window', sourceId: 9 }), true);
   assert.equal(h.trigger({ key: 'F11' }, { source: 'window', sourceId: 9 }), true);
@@ -140,12 +114,15 @@ test('createDesktopShortcut ignores AltGr, autoRepeat, unrelated keys, and windo
     { type: 'reset-tab-shortcuts' },
   ]);
 
-  // US Dvorak Ctrl+, (physical KeyW with ASCII ',') must not trigger close-shortcut,
-  // while non-ASCII non-Latin physical KeyW (e.g. Cyrillic 'ц') still matches.
+  // US Dvorak Ctrl+, (physical KeyW mapping to ASCII ',') triggers openSettings, NOT tabs.close;
+  // unrelated ASCII key (e.g. 'x' on KeyW) does not trigger tabs.close; Cyrillic 'ц' on KeyW still matches tabs.close.
   h.sent.length = 0;
-  h.trigger({ control: true, key: ',', code: 'KeyW' });
+  assert.equal(h.trigger({ control: true, key: 'x', code: 'KeyW' }), false);
   assert.deepEqual(h.sent, []);
-  h.trigger({ control: true, key: 'ц', code: 'KeyW' });
-  h.trigger({ type: 'keyUp', control: true, key: 'ц', code: 'KeyW' });
-  assert.deepEqual(h.sent, [{ type: 'close-shortcut' }]);
+  assert.equal(h.trigger({ control: true, key: ',', code: 'KeyW' }), true);
+  assert.equal(h.trigger({ control: true, key: 'ц', code: 'KeyW' }), true);
+  assert.deepEqual(h.sent, [
+    { type: 'shortcut-action', actionId: 'general.openSettings' },
+    { type: 'shortcut-action', actionId: 'tabs.close' },
+  ]);
 });

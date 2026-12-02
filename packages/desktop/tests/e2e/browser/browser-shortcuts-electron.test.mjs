@@ -256,7 +256,7 @@ async function eventually(check, message = 'condition') {
   assert.fail('Timed out waiting for ' + message);
 }
 
-test('createDesktopShortcut handles Ctrl+T on release, Ctrl+T+W chord, AltGraph, and autoRepeat', () => {
+test('createDesktopShortcut handles single-combo defaults, custom overrides, AltGraph, and autoRepeat', () => {
   const sent = [];
   const calls = [];
   const shortcut = createDesktopShortcut({
@@ -265,24 +265,32 @@ test('createDesktopShortcut handles Ctrl+T on release, Ctrl+T+W chord, AltGraph,
   });
   const mkEvent = () => ({ preventDefault: () => calls.push('prevent') });
 
-  // Normal Ctrl+T (fires on keyUp), Ctrl+T+W (fires browser tab on W keyDown without terminal), Ctrl+Shift+T, Ctrl+W
+  // Single-combination defaults from WebContentsView
   shortcut(mkEvent(), { type: 'keyDown', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyDown', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyDown', key: 'w', code: 'KeyW', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 'w', code: 'KeyW', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
+  shortcut(mkEvent(), { type: 'keyDown', key: 'B', code: 'KeyB', control: true, shift: true, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'shift'] });
   shortcut(mkEvent(), { type: 'keyDown', key: 'T', code: 'KeyT', control: true, shift: true, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'shift'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 'T', code: 'KeyT', control: true, shift: true, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'shift'] });
   shortcut(mkEvent(), { type: 'keyDown', key: 'w', code: 'KeyW', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 'w', code: 'KeyW', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control'] });
-  assert.deepEqual(sent.map((m) => m.type), ['new-tab-shortcut', 'new-browser-tab-shortcut', 'reopen-tab-shortcut', 'close-shortcut']);
+  assert.deepEqual(sent, [
+    { type: 'shortcut-action', actionId: 'tabs.newTerminal' },
+    { type: 'shortcut-action', actionId: 'tabs.newBrowser' },
+    { type: 'shortcut-action', actionId: 'tabs.reopenClosed' },
+    { type: 'shortcut-action', actionId: 'tabs.close' },
+  ]);
+
+  // Custom override replaces default for tabs.newBrowser
+  sent.length = 0;
+  shortcut.setOverrides({ 'tabs.newBrowser': { key: 'B', code: 'KeyB', alt: true, primary: false, shift: false } });
+  shortcut(mkEvent(), { type: 'keyDown', key: 'B', code: 'KeyB', control: true, shift: true, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'shift'] });
+  assert.equal(sent.length, 0);
+  shortcut(mkEvent(), { type: 'keyDown', key: 'b', code: 'KeyB', control: false, shift: false, alt: true, meta: false, isAutoRepeat: false, modifiers: ['alt'] });
+  assert.deepEqual(sent, [{ type: 'shortcut-action', actionId: 'tabs.newBrowser' }]);
+  shortcut.setOverrides({});
 
   // AltGr / autoRepeat must not dispatch
+  sent.length = 0;
   shortcut(mkEvent(), { type: 'keyDown', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'altgraph'] });
-  shortcut(mkEvent(), { type: 'keyUp', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: false, modifiers: ['control', 'altgraph'] });
   shortcut(mkEvent(), { type: 'keyDown', key: 't', code: 'KeyT', control: true, shift: false, alt: false, meta: false, isAutoRepeat: true, modifiers: ['control'] });
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 0);
 });
 
 test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContentsView only, Ctrl+T & repeated Ctrl+Shift+T work across WebContentsView focus, and OSC 52 copies to OS clipboard', { timeout: 90000 }, async (t) => {
@@ -447,8 +455,9 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] });
   await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
 
-  // 4. Close New Shell 11, Browser 1, and Browser 2, then press Ctrl+Shift+T three times (even as browser restoration moves focus into WebContentsView!)
+  // 4. Close New Shell 11 (confirms Keep running via safe close dialog), Browser 1, and Browser 2, then press Ctrl+Shift+T three times (even as browser restoration moves focus into WebContentsView!)
   await page.getByRole('button', { name: 'Close New Shell 11', exact: true }).click();
+  await page.locator('[data-close-keep-running]').click();
   await page.getByRole('tab', { name: /New Shell 11/ }).waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Close Browser 1', exact: true }).click();
   await page.getByRole('tab', { name: /Browser 1/ }).waitFor({ state: 'detached' });
@@ -500,28 +509,22 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     if (err.code !== 'ENOENT') throw err;
   }
 
-  // 6. Terminal focus: hold Ctrl+T and press W -> opens exactly 1 browser tab, 0 terminals, no PTY leak
+  // 6. Terminal focus: Ctrl+Shift+B opens exactly 1 browser tab, 0 terminals, no PTY leak
   await page.getByRole('tab', { name: /New Shell 11/ }).click();
   await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
-  const termsBeforeChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
-  const websBeforeChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.waitForTimeout(40);
-  await page.keyboard.down('w');
-  await page.keyboard.up('w');
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeChord), 'Ctrl+T+W from terminal opens browser tab');
+  const termsBeforeNewBrowser = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
+  const websBeforeNewBrowser = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
+  await page.keyboard.press('Control+Shift+B');
+  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeNewBrowser), 'Ctrl+Shift+B from terminal opens browser tab');
   await page.waitForTimeout(80);
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeChord, 'Ctrl+T+W must not create a terminal');
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeNewBrowser, 'Ctrl+Shift+B must not create a terminal');
   assert.equal(
-    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14'))),
+    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14') || m.data.includes('\x02'))),
     false,
-    'Ctrl+T / Ctrl+T+W / Ctrl+W must not leak control characters into terminal PTY',
+    'Ctrl+T / Ctrl+Shift+B / Ctrl+W must not leak control characters into terminal PTY',
   );
 
-  // 7. Embedded WebContentsView focus: hold Ctrl+T (with autoRepeat), press W (with autoRepeat), release Control before W & T
+  // 7. Embedded WebContentsView focus: Ctrl+Shift+B opens browser tab, and custom shortcut override synced via set-shortcuts rebinds WebContentsView dispatch!
   await eventually(async () => desktop.evaluate(({ BrowserWindow }) => {
     return BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents);
   }), 'new browser WebContentsView attached');
@@ -530,56 +533,49 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     views.at(-1)?.webContents.focus();
   });
   await page.waitForTimeout(50);
-  const websBeforeViewChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
-  const termsBeforeViewChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
-  await desktop.evaluate(({ webContents, BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    const views = win.contentView.children.filter((v) => v.webContents);
-    const wc = webContents.getFocusedWebContents() || views.at(-1).webContents;
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Control' });
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'T', modifiers: ['control'] });
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'T', modifiers: ['control', 'isAutoRepeat'] });
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['control'] });
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['control', 'isAutoRepeat'] });
-    // Release Control BEFORE T and W
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Control' });
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'T' });
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'W' });
+  const websBeforeView = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
+  const termsBeforeView = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] });
+  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeView), 'Ctrl+Shift+B from WebContentsView opens browser tab');
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeView, 'Ctrl+Shift+B from WebContentsView must not create a terminal');
+
+  // Rebind tabs.newBrowser to Alt+B via desktop bridge set-shortcuts, verify old binding stops firing and Alt+B works in WebContentsView
+  await page.evaluate(async () => {
+    await window.workbench?.command?.({
+      type: 'set-shortcuts',
+      overrides: {
+        'tabs.newBrowser': { key: 'B', code: 'KeyB', primary: false, alt: true, shift: false },
+      },
+    });
   });
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeViewChord), 'Ctrl+T+W from WebContentsView opens browser tab');
-  await page.waitForTimeout(80);
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeViewChord, 'Ctrl+T+W from WebContentsView must not create a terminal');
+  await page.waitForTimeout(40);
+  const websBeforeCustom = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] });
+  await page.waitForTimeout(60);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeCustom, 'unbound Ctrl+Shift+B must not open browser tab after override');
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['alt'] });
+  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeCustom), 'custom Alt+B from WebContentsView opens browser tab');
+  await page.evaluate(async () => {
+    await window.workbench?.command?.({ type: 'set-shortcuts', overrides: {} });
+  });
+  await page.waitForTimeout(40);
 
-  // 8. Focus change during held Ctrl+T cancels chord without unintended terminal or close
-  await page.getByRole('tab', { name: /^Shell 1/ }).click();
-  await page.locator('.xterm-helper-textarea').last().focus();
-  const termsBeforeFocusSwitch = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
-  const closesBeforeFocusSwitch = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.tab.action' && m.action === 'close').length);
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.getByRole('tab', { name: /Browser 1/ }).focus();
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
-  await page.waitForTimeout(80);
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeFocusSwitch, 'focus switch during chord must not open terminal');
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.tab.action' && m.action === 'close').length), closesBeforeFocusSwitch, 'focus switch during chord must not close tab');
-
-  // 9. Close all tabs -> empty workspace -> Ctrl+T+W opens browser tab, Ctrl+T opens terminal
+  // 8. Close all tabs (confirming Keep running when prompted for active terminals) -> empty workspace -> Ctrl+Shift+B opens browser tab, Ctrl+T opens terminal
   for (;;) {
     const cnt = await page.locator('.wb-pane-tabs [data-close]').count();
     if (cnt === 0) break;
     await page.locator('.wb-pane-tabs [data-close]').first().click();
+    const keepBtn = page.locator('[data-close-keep-running]');
+    if (await keepBtn.isVisible().catch(() => false)) {
+      await keepBtn.click();
+    }
     await page.waitForTimeout(20);
   }
   await page.locator('.wb-empty-pane-chooser').waitFor();
   const websEmptyBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.keyboard.down('w');
-  await page.keyboard.up('w');
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websEmptyBefore), 'Ctrl+T+W in empty workspace opens browser tab');
+  await page.keyboard.press('Control+Shift+B');
+  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websEmptyBefore), 'Ctrl+Shift+B in empty workspace opens browser tab');
   await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] });
   await page.getByRole('tab', { name: /New Shell/ }).waitFor();
 });

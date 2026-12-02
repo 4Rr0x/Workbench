@@ -6,43 +6,19 @@
  * - Ctrl+Shift+T -> reopen-tab-shortcut (reopens closed tab immediately)
  */
 
-export const BLOCKING_SHORTCUT_SELECTOR =
-  '[role="dialog"], [role="menu"], .wb-tab-name-input, .agency-inline-rename-input, .wb-browser-dest-picker';
+import {
+  BLOCKING_SHORTCUT_SELECTOR,
+  hasBlockingShortcutOverlay,
+  matchesShortcutKey,
+  getBrowserRefreshAction,
+} from '../settings/shortcuts.mjs';
 
-export function hasBlockingShortcutOverlay(doc = typeof document !== 'undefined' ? document : null) {
-  return Boolean(doc?.querySelector?.(BLOCKING_SHORTCUT_SELECTOR));
-}
-
-export function matchesShortcutKey(key, code, expectedKey, expectedCode) {
-  if (key === expectedKey) return true;
-  // Non-Latin keyboard layouts may emit non-ASCII localized key while physical code stays KeyT/KeyW.
-  // Exclude ASCII punctuation/controls (e.g. Dvorak ',' on KeyW) so Ctrl+, still opens Settings.
-  return !/^[\x00-\x7f]$/.test(key) && code === expectedCode;
-}
-
-export function getBrowserRefreshAction(input, isMac = false) {
-  const hasAltGr = Array.isArray(input?.modifiers)
-    ? input.modifiers.some((m) => typeof m === 'string' && m.toLowerCase() === 'altgraph')
-    : Boolean(input?.altGraph);
-  if (!input || input.type !== 'keyDown' || input.repeat || input.isAutoRepeat || input.alt || hasAltGr) return null;
-  const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
-  const code = typeof input.code === 'string' ? input.code : '';
-  const isF5 = key === 'f5' || code === 'F5';
-  const control = Boolean(input.control ?? input.ctrlKey);
-  const meta = Boolean(input.meta ?? input.metaKey);
-  const shift = Boolean(input.shift ?? input.shiftKey);
-  const primaryMod = (control && !meta) || (isMac && meta && !control);
-  if (isF5 && !control && !meta && !shift) {
-    return 'reload';
-  }
-  if (isF5 && primaryMod && !shift) {
-    return 'reload-ignoring-cache';
-  }
-  if (matchesShortcutKey(key, code, 'r', 'KeyR') && primaryMod) {
-    return shift ? 'reload-ignoring-cache' : 'reload';
-  }
-  return null;
-}
+export {
+  BLOCKING_SHORTCUT_SELECTOR,
+  hasBlockingShortcutOverlay,
+  matchesShortcutKey,
+  getBrowserRefreshAction,
+};
 
 export function createTabShortcutState({ isMac = false } = {}) {
   let tHeld = false;

@@ -1,5 +1,7 @@
 import { useEffect, type MutableRefObject } from 'react';
 import { findPaneNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
+import { getBrowserZoomAction, hasBlockingShortcutOverlay } from '@anvilary/workbench-shared/shortcuts';
+import { getResolvedShortcuts, isMacPlatform, toShortcutKeyInput } from '../settings/shortcut-registry.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 
 export interface UseBrowserZoomShortcutsOptions {
@@ -9,7 +11,7 @@ export interface UseBrowserZoomShortcutsOptions {
 }
 
 /**
- * Listens for Ctrl/Cmd + +/-/0 zoom shortcuts when focus is not inside a
+ * Listens for configured zoom shortcuts when focus is not inside a
  * terminal, code editor, or text input, forwarding the command to the active web tab.
  */
 export function useBrowserZoomShortcuts({
@@ -19,18 +21,10 @@ export function useBrowserZoomShortcuts({
 }: UseBrowserZoomShortcutsOptions): void {
   useEffect(() => {
     if (!enabled) return;
+    const isMac = isMacPlatform();
     const onZoomKeyDown = (event: KeyboardEvent) => {
-      if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
-      const key = event.key;
-      const code = event.code;
-      let action: 'zoom-in' | 'zoom-out' | 'zoom-reset' | null = null;
-      if (key === '+' || key === '=' || key === 'Add' || code === 'NumpadAdd' || code === 'Equal') {
-        action = 'zoom-in';
-      } else if (key === '-' || key === '_' || key === 'Subtract' || code === 'NumpadSubtract' || code === 'Minus') {
-        action = 'zoom-out';
-      } else if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
-        action = 'zoom-reset';
-      }
+      if (hasBlockingShortcutOverlay()) return;
+      const action = getBrowserZoomAction(toShortcutKeyInput('keyDown', event), isMac, getResolvedShortcuts());
       if (!action) return;
 
       const active = document.activeElement;

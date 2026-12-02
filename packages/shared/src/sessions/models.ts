@@ -224,6 +224,8 @@ export interface TerminalDescriptor {
    * Si no se especifica, por defecto toma el terminalId.
    */
   historyId?: string;
+  /** Live OS process ID when running and known by TerminalRegistry/ptyd. */
+  pid?: number | null;
 }
 
 /**
@@ -417,6 +419,8 @@ export function parseTerminalDescriptor(value: unknown): TerminalDescriptor | nu
   }
 
   const rawExitCode = record['exitCode'];
+  const rawPid = record['pid'];
+  const pid = typeof rawPid === 'number' && Number.isFinite(rawPid) && rawPid > 0 ? rawPid : rawPid === null ? null : undefined;
   return {
     terminalId,
     kind,
@@ -436,5 +440,6 @@ export function parseTerminalDescriptor(value: unknown): TerminalDescriptor | nu
     worktree: parseTabWorktree(record['worktree']),
     // Ausente = un servidor anterior al hito 49: no hay pestanas de revision.
     review: kind === 'agent' && record['review'] === true,
+    ...(pid !== undefined ? { pid } : {}),
   };
 }
