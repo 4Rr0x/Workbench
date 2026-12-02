@@ -421,17 +421,51 @@ export function contextsConflict(aContext, bContext) {
   return Boolean(CONTEXT_OVERLAPS[aContext]?.has(bContext) || CONTEXT_OVERLAPS[bContext]?.has(aContext));
 }
 
-export function findShortcutConflicts(actionId, candidateBinding, resolvedBindings, isMac = false) {
+export const TERMINAL_CTRL_A_COMPAT_BINDING = Object.freeze({ key: 'a', code: 'KeyA', primary: true });
+
+export function isTerminalCtrlACompatActive(overrides = {}, ctrlAPassthrough = false) {
+  if (ctrlAPassthrough) return false;
+  return !overrides || !Object.prototype.hasOwnProperty.call(overrides, 'terminal.selectAll');
+}
+
+export function matchesTerminalSelectAll(
+  input,
+  resolvedBindings,
+  overrides = {},
+  ctrlAPassthrough = false,
+  isMac = false,
+) {
+  if (matchShortcutBinding(input, resolvedBindings?.['terminal.selectAll'], isMac)) {
+    return true;
+  }
+  if (isTerminalCtrlACompatActive(overrides, ctrlAPassthrough)) {
+    return matchShortcutBinding(input, TERMINAL_CTRL_A_COMPAT_BINDING, isMac);
+  }
+  return false;
+}
+
+export function findShortcutConflicts(
+  actionId,
+  candidateBinding,
+  resolvedBindings,
+  isMac = false,
+  options = {},
+) {
   if (!candidateBinding) return [];
   const targetDef = SHORTCUT_ACTION_MAP.get(actionId);
   if (!targetDef) return [];
   const conflicts = [];
+  const ctrlACompat = isTerminalCtrlACompatActive(options?.overrides, Boolean(options?.ctrlAPassthrough));
   for (const def of SHORTCUT_ACTIONS) {
     if (def.id === actionId) continue;
-    const existing = resolvedBindings[def.id];
-    if (!existing) continue;
     if (!contextsConflict(targetDef.context, def.context)) continue;
-    if (shortcutBindingsEqual(candidateBinding, existing, isMac)) {
+    const existing = resolvedBindings[def.id];
+    const matchesPrimary = Boolean(existing) && shortcutBindingsEqual(candidateBinding, existing, isMac);
+    const matchesCompat =
+      def.id === 'terminal.selectAll' &&
+      ctrlACompat &&
+      shortcutBindingsEqual(candidateBinding, TERMINAL_CTRL_A_COMPAT_BINDING, isMac);
+    if (matchesPrimary || matchesCompat) {
       conflicts.push(def.id);
     }
   }

@@ -107,11 +107,26 @@ export function parseShortcutsMap(value: unknown, isMac?: boolean): ShortcutOver
 export function resolveShortcutBindings(overrides?: ShortcutOverrides): ResolvedShortcutBindings;
 export function shortcutBindingsEqual(a: ShortcutBinding | null | undefined, b: ShortcutBinding | null | undefined, isMac?: boolean): boolean;
 export function contextsConflict(aContext: ShortcutContext, bContext: ShortcutContext): boolean;
+export interface ShortcutConflictOptions {
+  overrides?: ShortcutOverrides;
+  ctrlAPassthrough?: boolean;
+}
+
+export const TERMINAL_CTRL_A_COMPAT_BINDING: ShortcutBinding;
+export function isTerminalCtrlACompatActive(overrides?: ShortcutOverrides, ctrlAPassthrough?: boolean): boolean;
+export function matchesTerminalSelectAll(
+  input: ShortcutKeyInput,
+  resolvedBindings: ResolvedShortcutBindings | null | undefined,
+  overrides?: ShortcutOverrides,
+  ctrlAPassthrough?: boolean,
+  isMac?: boolean,
+): boolean;
 export function findShortcutConflicts(
   actionId: ShortcutActionId,
   candidateBinding: ShortcutBinding | null,
   resolvedBindings: ResolvedShortcutBindings,
   isMac?: boolean,
+  options?: ShortcutConflictOptions,
 ): ShortcutActionId[];
 export function matchShortcutBinding(input: ShortcutKeyInput, binding: ShortcutBinding | null | undefined, isMac?: boolean): boolean;
 export function keyboardEventToBinding(

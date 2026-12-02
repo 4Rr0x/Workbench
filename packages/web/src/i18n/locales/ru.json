@@ -1629,6 +1629,7 @@
   "shortcuts.context.workspace": "Рабочая область",
   "shortcuts.editor.clear": "Очистить",
   "shortcuts.editor.cliReferenceToggle": "Справка по CLI",
+  "shortcuts.editor.compatAliasCtrlA": "Также активно: {{binding}} (Настройки > Терминал)",
   "shortcuts.editor.defaultLabel": "По умолчанию",
   "shortcuts.editor.disabled": "Отключено",
   "shortcuts.editor.filterPlaceholder": "Фильтр действий и клавиш...",

@@ -4,7 +4,9 @@ import {
   findShortcutConflicts,
   formatShortcutBinding,
   getBrowserRefreshAction,
+  isTerminalCtrlACompatActive,
   matchShortcutBinding,
+  matchesTerminalSelectAll,
   parseShortcutsMap,
   resolveShortcutBindings,
   SHORTCUT_ACTIONS,
@@ -94,4 +96,55 @@ test('matchShortcutBinding & getBrowserRefreshAction enforce non-Latin layout fa
 
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'F5' }, false, resolved), 'reload');
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'F5', ctrlKey: true }, false, resolved), 'reload-ignoring-cache');
+});
+
+test('terminal Ctrl+A compat alias tracks overrides & passthrough and reports conflicts accurately', () => {
+  const defaults = resolveShortcutBindings({});
+
+  // Default state (no override on terminal.selectAll, passthrough off): Ctrl+A alias is active
+  assert.equal(isTerminalCtrlACompatActive({}, false), true);
+  assert.equal(isTerminalCtrlACompatActive({}, true), false);
+  assert.equal(isTerminalCtrlACompatActive({ 'terminal.selectAll': null }, false), false);
+  assert.equal(
+    isTerminalCtrlACompatActive({ 'terminal.selectAll': { key: 's', code: 'KeyS', alt: true } }, false),
+    false,
+  );
+
+  const ctrlAInput = { type: 'keyDown' as const, key: 'a', code: 'KeyA', ctrlKey: true };
+  assert.equal(matchesTerminalSelectAll(ctrlAInput, defaults, {}, false, false), true);
+  assert.equal(matchesTerminalSelectAll(ctrlAInput, defaults, {}, true, false), false);
+
+  const disabledResolved = resolveShortcutBindings({ 'terminal.selectAll': null });
+  assert.equal(matchesTerminalSelectAll(ctrlAInput, disabledResolved, { 'terminal.selectAll': null }, false, false), false);
+
+  const reboundOverrides = { 'terminal.selectAll': { key: 's', code: 'KeyS', alt: true } };
+  const reboundResolved = resolveShortcutBindings(reboundOverrides);
+  assert.equal(matchesTerminalSelectAll(ctrlAInput, reboundResolved, reboundOverrides, false, false), false);
+  assert.equal(
+    matchesTerminalSelectAll({ type: 'keyDown', key: 's', code: 'KeyS', altKey: true }, reboundResolved, reboundOverrides, false, false),
+    true,
+  );
+
+  // Conflict detection flags Ctrl+A when compat alias is active, and stops once passthrough/disabled/rebound
+  assert.deepEqual(
+    findShortcutConflicts('tabs.newTerminal', { key: 'a', code: 'KeyA', primary: true }, defaults, false, {
+      overrides: {},
+      ctrlAPassthrough: false,
+    }),
+    ['terminal.selectAll'],
+  );
+  assert.deepEqual(
+    findShortcutConflicts('tabs.newTerminal', { key: 'a', code: 'KeyA', primary: true }, defaults, false, {
+      overrides: {},
+      ctrlAPassthrough: true,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    findShortcutConflicts('tabs.newTerminal', { key: 'a', code: 'KeyA', primary: true }, disabledResolved, false, {
+      overrides: { 'terminal.selectAll': null },
+      ctrlAPassthrough: false,
+    }),
+    [],
+  );
 });

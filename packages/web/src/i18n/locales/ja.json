@@ -1542,6 +1542,7 @@
   "shortcuts.context.workspace": "ワークスペース",
   "shortcuts.editor.clear": "クリア",
   "shortcuts.editor.cliReferenceToggle": "ネイティブ CLI リファレンス",
+  "shortcuts.editor.compatAliasCtrlA": "有効な互換キー: {{binding}}（設定 > ターミナル）",
   "shortcuts.editor.defaultLabel": "既定",
   "shortcuts.editor.disabled": "無効",
   "shortcuts.editor.filterPlaceholder": "アクションまたはキーで絞り込み...",

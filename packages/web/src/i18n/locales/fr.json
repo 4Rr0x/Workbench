@@ -1571,6 +1571,7 @@
   "shortcuts.context.workspace": "Espace",
   "shortcuts.editor.clear": "Effacer",
   "shortcuts.editor.cliReferenceToggle": "Référence CLI native",
+  "shortcuts.editor.compatAliasCtrlA": "Également actif : {{binding}} (Paramètres > Terminal)",
   "shortcuts.editor.defaultLabel": "Par défaut",
   "shortcuts.editor.disabled": "Désactivé",
   "shortcuts.editor.filterPlaceholder": "Filtrer actions ou raccourcis...",

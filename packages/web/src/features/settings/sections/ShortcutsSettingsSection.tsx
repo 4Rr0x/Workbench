@@ -4,11 +4,13 @@ import {
   findShortcutConflicts,
   formatShortcutBinding,
   isBrowserReservedShortcut,
+  isTerminalCtrlACompatActive,
   keyboardEventToBinding,
   resolveShortcutBindings,
   SHORTCUT_ACTIONS,
   SHORTCUT_CATEGORIES,
   shortcutBindingsEqual,
+  TERMINAL_CTRL_A_COMPAT_BINDING,
   validateShortcutBinding,
   type ShortcutActionId,
   type ShortcutBinding,
@@ -16,6 +18,11 @@ import {
   type ShortcutOverrides,
 } from '@anvilary/workbench-shared/shortcuts';
 import { AGENT_UI, composerShortcuts } from '../../agents/agent-ui.js';
+import {
+  setTerminalCtrlAPassthrough,
+  subscribeTerminalShortcutPrefs,
+  terminalCtrlAPassthrough,
+} from '../../terminals/terminal-shortcut-preference.js';
 import { t, type MessageKey } from '../../../i18n/index.js';
 import { tRich } from '../../../i18n/rich.js';
 import {
@@ -81,7 +88,13 @@ export function ShortcutsSettingsSection({
   } | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [showCliReference, setShowCliReference] = useState(false);
+  const [ctrlAPassthrough, setCtrlAPassthrough] = useState(terminalCtrlAPassthrough);
   const recorderRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setCtrlAPassthrough(terminalCtrlAPassthrough());
+    return subscribeTerminalShortcutPrefs(() => setCtrlAPassthrough(terminalCtrlAPassthrough()));
+  }, []);
 
   const visibleActions = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -108,7 +121,18 @@ export function ShortcutsSettingsSection({
   ) => {
     const nextResolved = { ...resolved };
     for (const conflictId of replaceConflictIds) {
-      nextResolved[conflictId] = null;
+      if (
+        conflictId === 'terminal.selectAll' &&
+        isTerminalCtrlACompatActive(currentOverrides, ctrlAPassthrough) &&
+        candidate &&
+        shortcutBindingsEqual(candidate, TERMINAL_CTRL_A_COMPAT_BINDING, isMac) &&
+        !shortcutBindingsEqual(candidate, resolved['terminal.selectAll'], isMac)
+      ) {
+        // Transfer the compatibility Ctrl+A alias cleanly without erasing Ctrl+Shift+A.
+        setTerminalCtrlAPassthrough(true);
+      } else {
+        nextResolved[conflictId] = null;
+      }
     }
     nextResolved[actionId] = candidate;
     const nextOverrides = overridesFromResolved(nextResolved, isMac);
@@ -135,7 +159,10 @@ export function ShortcutsSettingsSection({
         setValidationError(t(key));
         return;
       }
-      const conflicts = findShortcutConflicts(actionId, candidate, resolved, isMac);
+      const conflicts = findShortcutConflicts(actionId, candidate, resolved, isMac, {
+        overrides: currentOverrides,
+        ctrlAPassthrough,
+      });
       if (conflicts.length > 0) {
         setRecordingId(null);
         setValidationError(null);
@@ -323,6 +350,14 @@ export function ShortcutsSettingsSection({
                   ) : (
                     <span>{t('shortcuts.editor.none')}</span>
                   )}
+                  {action.id === 'terminal.selectAll' &&
+                    isTerminalCtrlACompatActive(currentOverrides, ctrlAPassthrough) && (
+                      <span className="wb-shortcut-compat-alias" data-shortcut-compat-alias="terminal.selectAll">
+                        {' '}· {t('shortcuts.editor.compatAliasCtrlA', {
+                          binding: formatShortcutBinding(TERMINAL_CTRL_A_COMPAT_BINDING, isMac),
+                        })}
+                      </span>
+                    )}
                 </div>
               </div>
 

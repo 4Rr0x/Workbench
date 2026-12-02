@@ -1571,6 +1571,7 @@
   "shortcuts.context.workspace": "Espaço",
   "shortcuts.editor.clear": "Limpar",
   "shortcuts.editor.cliReferenceToggle": "Referência de CLI nativa",
+  "shortcuts.editor.compatAliasCtrlA": "Também ativo: {{binding}} (Configurações > Terminal)",
   "shortcuts.editor.defaultLabel": "Padrão",
   "shortcuts.editor.disabled": "Desativado",
   "shortcuts.editor.filterPlaceholder": "Filtrar ações ou atalhos...",

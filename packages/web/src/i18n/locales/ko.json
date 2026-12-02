@@ -1542,6 +1542,7 @@
   "shortcuts.context.workspace": "작업 공간",
   "shortcuts.editor.clear": "지우기",
   "shortcuts.editor.cliReferenceToggle": "기본 CLI 단축키 참조",
+  "shortcuts.editor.compatAliasCtrlA": "함께 활성: {{binding}} (설정 > 터미널)",
   "shortcuts.editor.defaultLabel": "기본값",
   "shortcuts.editor.disabled": "사용 안 함",
   "shortcuts.editor.filterPlaceholder": "작업 또는 단축키 필터링...",

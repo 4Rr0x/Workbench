@@ -44,6 +44,8 @@ Terminal.prototype.open = function (el) {
 };
 
 window.sent = [];
+window.terminalInputs = [];
+window.clipboardWrites = [];
 const now = new Date().toISOString();
 const project = { id: '${PROJ_1}', name: 'Demo', createdAt: now, updatedAt: now };
 const ws1 = { id: '${WS_1}', projectId: '${PROJ_1}', name: 'Primary', status: 'active', cwd: '/repo', createdAt: now, updatedAt: now };
@@ -66,8 +68,16 @@ const connection = {
   onStatus: () => () => {},
   onReopen: () => () => {},
   onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-  send(m) { window.sent.push(m); return true; },
-  sendImmediate(m) { window.sent.push(m); return true; },
+  send(m) {
+    window.sent.push(m);
+    if (m?.type === 'input') window.terminalInputs.push(m);
+    return true;
+  },
+  sendImmediate(m) {
+    window.sent.push(m);
+    if (m?.type === 'input') window.terminalInputs.push(m);
+    return true;
+  },
 };
 
 function App() {
@@ -99,6 +109,43 @@ function App() {
   window.openSettingsTab = (tab) => setSettingsTab(tab);
   window.setViewMode = (mode) => setViewMode(mode);
   window.setRemoteMode = (v) => setRemoteClient(v);
+  window.emitTerminalOutput = (terminalId, data, offset) => {
+    listeners.forEach((fn) => fn({ type: 'terminal.output', terminalId, data, offset }));
+  };
+  window.replaceSession = (oldSessionId, newSessionId, newTerminalId, pid = 55123) => {
+    const replacedAt = new Date().toISOString();
+    setSessions((prev) => prev.map((s) => s.id === oldSessionId ? {
+      ...s,
+      id: newSessionId,
+      terminalId: newTerminalId,
+      lifecycle: 'running',
+      activity: 'idle',
+      exitCode: null,
+      stoppedAt: null,
+      updatedAt: replacedAt,
+      tab: { ...s.tab, closedAt: null, current: true },
+    } : s));
+    setTerminalsById((prev) => ({
+      ...prev,
+      [newTerminalId]: {
+        terminalId: newTerminalId,
+        kind: 'agent',
+        agent: 'codex',
+        cwd: '/repo',
+        sessionId: '',
+        label: '',
+        resumed: true,
+        createdAt: 1,
+        alive: true,
+        sleeping: false,
+        exitCode: null,
+        launchedAt: 1,
+        worktree: null,
+        review: false,
+        pid,
+      },
+    }));
+  };
   window.emitLiveExit = (sessionId, terminalId) => {
     setSessions((prev) => prev.map((s) => s.id === sessionId ? { ...s, lifecycle: 'exited', exitCode: 0, activity: 'offline', stoppedAt: new Date().toISOString() } : s));
     setTerminalsById((prev) => {
@@ -201,7 +248,7 @@ const browserSettingsFixture = {
           online: true,
           onFocusTab: (w, t) => { window.sent.push({ type: 'focus-tab', workspaceId: w, tabId: t }); },
           onReopenSession: async (s) => { await request({ type: 'agency.tab.reopen', workspaceId: s.workspaceId, tabId: s.tab.id }); },
-          onTerminateSession: async (s) => { await request({ type: 'agency.tab.action', workspaceId: s.workspaceId, tabId: s.tab.id, action: 'terminate' }); },
+          onTerminateSession: async (s) => { await request({ type: 'agency.tab.action', workspaceId: s.workspaceId, tabId: s.tab.id, action: 'terminate', expectedSessionId: s.id }); },
           onRecoverSession: async (s) => { window.sent.push({ type: 'recover-session', sessionId: s.id }); },
           onViewHistory: async (s) => { window.sent.push({ type: 'view-history', sessionId: s.id }); },
         })
@@ -277,6 +324,16 @@ test('Settings > Shortcuts, Safe Terminal Closure Policy, and Session Manager E2
   });
 
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  await page.addInitScript(() => {
+    window.clipboardWrites = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => { window.clipboardWrites.push(text); },
+        readText: async () => '',
+      },
+    });
+  });
   const errors = [];
   page.on('pageerror', (err) => { console.error('PAGEERROR:', err); errors.push(err.message); });
   page.on('console', (msg) => { if (msg.type() === 'error') console.error('CONSOLE:', msg.text()); });
@@ -346,6 +403,105 @@ test('Settings > Shortcuts, Safe Terminal Closure Policy, and Session Manager E2
   await page.locator('[data-shortcuts-reset-all-confirm]').click();
   assert.equal((await page.locator('[data-shortcut-binding="tabs.newBrowser"]').textContent()).trim(), 'Ctrl+Shift+B');
 
+  // 1b. F3: Ctrl+A compat alias conflict detection & Replace reconciliation, Settings > Terminal live sync,
+  // customized Alt terminal bindings, and disabled/rebound terminal.selectAll respecting PTY Ctrl+A
+  await page.locator('[data-shortcut-compat-alias="terminal.selectAll"]').waitFor();
+  await page.locator('[data-shortcut-record="tabs.newTerminal"]').click();
+  await page.keyboard.press('Control+a');
+  await page.locator('[data-shortcut-conflict-dialog]').waitFor();
+  const conflictText = (await page.locator('[data-shortcut-conflict-dialog]').textContent()) || '';
+  assert.match(conflictText, /Select all terminal text/);
+  await page.locator('[data-shortcut-conflict-replace]').click();
+  await page.locator('[data-shortcut-conflict-dialog]').waitFor({ state: 'detached' });
+  assert.equal((await page.locator('[data-shortcut-binding="tabs.newTerminal"]').textContent()).trim(), 'Ctrl+A');
+  assert.equal((await page.locator('[data-shortcut-binding="terminal.selectAll"]').textContent()).trim(), 'Ctrl+Shift+A');
+  assert.equal(await page.locator('[data-shortcut-compat-alias="terminal.selectAll"]').count(), 0);
+
+  // Toggling Ctrl+A behavior in Settings > Terminal syncs live with Shortcuts editor badge
+  await page.locator('[data-shortcut-reset="tabs.newTerminal"]').click();
+  await page.locator('#settings-tab-terminal').click();
+  assert.equal(await page.locator('input[name="terminal-ctrl-a"]').nth(1).isChecked(), true, 'passthrough switched on by Replace');
+  await page.locator('input[name="terminal-ctrl-a"]').nth(0).check();
+  await page.locator('#settings-tab-shortcuts').click();
+  await page.locator('[data-shortcut-compat-alias="terminal.selectAll"]').waitFor();
+  await page.locator('#settings-tab-terminal').click();
+  await page.locator('input[name="terminal-ctrl-a"]').nth(1).check();
+  await page.locator('#settings-tab-shortcuts').click();
+  assert.equal(await page.locator('[data-shortcut-compat-alias="terminal.selectAll"]').count(), 0);
+  await page.locator('#settings-tab-terminal').click();
+  await page.locator('input[name="terminal-ctrl-a"]').nth(0).check();
+  await page.locator('#settings-tab-shortcuts').click();
+
+  // Rebind terminal.copy to Alt+K and disable terminal.selectAll
+  await page.locator('[data-shortcut-record="terminal.copy"]').click();
+  await page.keyboard.press('Alt+k');
+  assert.equal((await page.locator('[data-shortcut-binding="terminal.copy"]').textContent()).trim(), 'Alt+K');
+  await page.locator('[data-shortcut-clear="terminal.selectAll"]').click();
+  assert.equal((await page.locator('[data-shortcut-binding="terminal.selectAll"]').textContent()).trim(), 'Disabled');
+
+  // Exercise real xterm keyboard handling on active Shell 1 terminal
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    window.terminalInputs = [];
+    window.clipboardWrites = [];
+    window.emitTerminalOutput('term-1', 'WB18_TERM_LINE\r\n', 16);
+  });
+  await page.waitForFunction(() => {
+    const term = window.terminals?.[0];
+    return term && term.buffer.active.getLine(0)?.translateToString(true).includes('WB18_TERM_LINE');
+  });
+  await page.locator('.xterm-helper-textarea').first().focus();
+
+  // Unbound Alt+j passes ESC j through to PTY; Alt+K triggers customized copy without leaking ESC k to PTY
+  await page.keyboard.press('Alt+j');
+  await page.waitForFunction(() => window.terminalInputs.some((m) => m.terminalId === 'term-1' && m.data === '\x1bj'));
+  await page.evaluate(() => {
+    window.terminalInputs = [];
+    window.clipboardWrites = [];
+    window.terminals[0].selectAll();
+  });
+  await page.keyboard.press('Alt+k');
+  await page.waitForFunction(() => window.clipboardWrites.some((text) => text.includes('WB18_TERM_LINE')));
+  assert.equal(
+    await page.evaluate(() => window.terminalInputs.some((m) => m.terminalId === 'term-1' && m.data.includes('\x1bk'))),
+    false,
+    'customized Alt+K copy must not leak to PTY',
+  );
+
+  // With terminal.selectAll Disabled, Ctrl+A must NOT select all and must forward \x01 to PTY
+  await page.evaluate(() => {
+    window.terminalInputs = [];
+    window.terminals[0].clearSelection();
+  });
+  await page.keyboard.press('Control+a');
+  await page.waitForFunction(() => window.terminalInputs.some((m) => m.terminalId === 'term-1' && m.data === '\x01'));
+  assert.equal(await page.evaluate(() => window.terminals[0].hasSelection()), false);
+
+  // Rebind terminal.selectAll to Alt+S -> Alt+S selects all while Ctrl+A still forwards \x01
+  await page.evaluate(() => window.openSettingsTab('shortcuts'));
+  await page.locator('[data-shortcut-record="terminal.selectAll"]').click();
+  await page.keyboard.press('Alt+s');
+  assert.equal((await page.locator('[data-shortcut-binding="terminal.selectAll"]').textContent()).trim(), 'Alt+S');
+  await page.keyboard.press('Escape');
+  await page.locator('.xterm-helper-textarea').first().focus();
+  await page.evaluate(() => {
+    window.terminalInputs = [];
+    window.terminals[0].clearSelection();
+  });
+  await page.keyboard.press('Alt+s');
+  await page.waitForFunction(() => window.terminals[0].getSelection().includes('WB18_TERM_LINE'));
+  assert.equal(
+    await page.evaluate(() => window.terminalInputs.some((m) => m.terminalId === 'term-1' && m.data.includes('\x1bs'))),
+    false,
+  );
+  await page.keyboard.press('Control+a');
+  await page.waitForFunction(() => window.terminalInputs.some((m) => m.terminalId === 'term-1' && m.data === '\x01'));
+
+  // Reset all shortcuts cleanly before closure tests
+  await page.evaluate(() => window.openSettingsTab('shortcuts'));
+  await page.locator('[data-shortcuts-reset-all]').click();
+  await page.locator('[data-shortcuts-reset-all-confirm]').click();
+
   // 2. Safe Terminal Closure: Ask default across X, middle-click, Ctrl+W, context menu + Cancel / live-exit race / Keep running / Terminate & close + exited immediate close
   await page.keyboard.press('Escape');
   await page.evaluate(() => { window.sent = []; });
@@ -373,14 +529,32 @@ test('Settings > Shortcuts, Safe Terminal Closure Policy, and Session Manager E2
   assert.equal(await page.evaluate(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'close')), true);
   assert.equal(await page.evaluate(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate')), false);
 
-  // Reopen Codex 2 without duplicate, then context-menu Close -> Terminate & close sends explicit terminate
+  // Reopen Codex 2 without duplicate; stale confirm auto-dismisses if replacement session replaces tab before Terminate
   await page.keyboard.press('Control+Shift+T');
   await page.getByRole('tab', { name: /Codex 2/ }).waitFor();
+  await page.evaluate(() => { window.sent = []; });
+  await page.getByRole('tab', { name: /Codex 2/ }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Close Codex 2/ }).click();
+  await page.locator('[data-running-terminal-dialog]').waitFor();
+  await page.evaluate(() => window.replaceSession('s-2', 's-2-resumed', 'term-2b', 55102));
+  await page.locator('[data-running-terminal-dialog]').waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate')),
+    false,
+    'WorkspaceView stale close dialog must auto-dismiss without terminating replacement session',
+  );
+
+  // Context-menu Close on current replacement Codex 2 -> Terminate & close binds expectedSessionId: 's-2-resumed'
   await page.getByRole('tab', { name: /Codex 2/ }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /Close Codex 2/ }).click();
   await page.locator('[data-running-terminal-dialog]').waitFor();
   await page.locator('[data-close-terminate]').click();
-  await page.waitForFunction(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate' && m.tabId === '11111111-0002-4111-8111-111111111111'));
+  await page.waitForFunction(() => window.sent.some((m) => (
+    m.type === 'agency.tab.action' &&
+    m.action === 'terminate' &&
+    m.tabId === '11111111-0002-4111-8111-111111111111' &&
+    m.expectedSessionId === 's-2-resumed'
+  )));
 
   // Exited tab closes immediately without confirmation even under Ask
   await page.getByRole('button', { name: 'Close Exited 3', exact: true }).click();
@@ -401,14 +575,33 @@ test('Settings > Shortcuts, Safe Terminal Closure Policy, and Session Manager E2
   const detachedRowText = await page.locator('[data-sm-session-id="s-4"]').textContent();
   assert.match(detachedRowText || '', /PID:\s*42123/);
 
-  // Explicit terminate confirmation inside Session Manager (Cancel first, then Confirm)
+  // Explicit terminate confirmation inside Session Manager (Cancel first, stale replacement dismisses modal, then Confirm binds expectedSessionId)
   await page.locator('[data-session-terminate="s-4"]').click();
   await page.locator('[data-sm-confirm-terminate]').waitFor();
   await page.locator('[data-sm-terminate-cancel]').click();
   await page.locator('[data-sm-confirm-terminate]').waitFor({ state: 'detached' });
+
+  await page.evaluate(() => { window.sent = []; });
   await page.locator('[data-session-terminate="s-4"]').click();
+  await page.locator('[data-sm-confirm-terminate]').waitFor();
+  await page.evaluate(() => window.replaceSession('s-4', 's-4-resumed', 'term-4b', 55400));
+  await page.locator('[data-sm-confirm-terminate]').waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate')),
+    false,
+    'SessionManagerView stale confirm dialog must dismiss without terminating replacement session',
+  );
+
+  await page.locator('[data-sm-filter="all"]').click();
+  await page.locator('[data-session-terminate="s-4-resumed"]').click();
+  await page.locator('[data-sm-confirm-terminate]').waitFor();
   await page.locator('[data-sm-terminate-confirm]').click();
-  await page.waitForFunction(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate' && m.tabId === '22222222-0004-4222-8222-222222222222'));
+  await page.waitForFunction(() => window.sent.some((m) => (
+    m.type === 'agency.tab.action' &&
+    m.action === 'terminate' &&
+    m.tabId === '22222222-0004-4222-8222-222222222222' &&
+    m.expectedSessionId === 's-4-resumed'
+  )));
 
   // Exited filter exposes View history and Start replacement shell without fake live attachment
   await page.locator('[data-sm-filter="exited"]').click();

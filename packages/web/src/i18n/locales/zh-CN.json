@@ -1542,6 +1542,7 @@
   "shortcuts.context.workspace": "工作区",
   "shortcuts.editor.clear": "清除",
   "shortcuts.editor.cliReferenceToggle": "原生 CLI 快捷键参考",
+  "shortcuts.editor.compatAliasCtrlA": "同时生效：{{binding}}（设置 > 终端）",
   "shortcuts.editor.defaultLabel": "默认",
   "shortcuts.editor.disabled": "已禁用",
   "shortcuts.editor.filterPlaceholder": "筛选操作或快捷键...",

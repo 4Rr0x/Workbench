@@ -9,9 +9,10 @@ import type { TerminalId } from '@anvilary/workbench-shared';
 import {
   hasBlockingShortcutOverlay,
   matchShortcutBinding,
+  matchesTerminalSelectAll,
   type ShortcutActionId,
 } from '@anvilary/workbench-shared/shortcuts';
-import { getResolvedShortcuts, isMacPlatform, toShortcutKeyInput } from '../settings/shortcut-registry.js';
+import { getActiveShortcutOverrides, getResolvedShortcuts, isMacPlatform, toShortcutKeyInput } from '../settings/shortcut-registry.js';
 import { readClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
@@ -775,8 +776,6 @@ export function TerminalView({
         }
       }
 
-      if (event.altKey) return true;
-
       const isCtrl = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
 
@@ -786,12 +785,12 @@ export function TerminalView({
         return false;
       };
 
-      if (!isCtrl && ((event.shiftKey && key === 'f10') || key === 'contextmenu')) {
+      if (!isCtrl && !event.altKey && ((event.shiftKey && key === 'f10') || key === 'contextmenu')) {
         const rect = terminal.element!.getBoundingClientRect();
         openMenu(rect.left + 12, rect.top + 12);
         return consume();
       }
-      if (key === 'escape' && !isCtrl && !event.shiftKey) {
+      if (key === 'escape' && !isCtrl && !event.shiftKey && !event.altKey) {
         const cancelled = clipboard.cancelCopy();
         if (clipboard.hasSelection()) {
           clipboard.clearSelection();
@@ -800,8 +799,13 @@ export function TerminalView({
         if (cancelled) return consume();
       }
       if (
-        matchShortcutBinding(input, resolved['terminal.selectAll'], isMac) ||
-        (isCtrl && !event.shiftKey && key === 'a' && !terminalCtrlAPassthrough())
+        matchesTerminalSelectAll(
+          input,
+          resolved,
+          getActiveShortcutOverrides(),
+          terminalCtrlAPassthrough(),
+          isMac,
+        )
       ) {
         clipboard.selectAll();
         return consume();
@@ -812,7 +816,7 @@ export function TerminalView({
       }
       if (
         matchShortcutBinding(input, resolved['terminal.copy'], isMac) ||
-        (isCtrl && !event.shiftKey && key === 'c' &&
+        (!event.altKey && isCtrl && !event.shiftKey && key === 'c' &&
           terminal.buffer.active.type === 'normal' && terminal.modes.mouseTrackingMode === 'none' && clipboard.hasSelection())
       ) {
         clipboard.copySelection();

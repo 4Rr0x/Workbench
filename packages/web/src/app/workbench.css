@@ -5327,6 +5327,10 @@ body.agency-sidebar-dragging * {
   color: var(--ink-3, #8a877f);
 }
 
+.wb-shortcut-compat-alias {
+  color: var(--ink-2, #b4b0a6);
+}
+
 .wb-shortcut-binding-cell {
   min-width: 110px;
   text-align: right;

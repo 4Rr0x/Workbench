@@ -22,10 +22,13 @@ import { useEffect } from 'react';
 import type { AgentInfo, ShortcutOverrides } from '@anvilary/workbench-shared';
 import {
   formatShortcutBinding,
+  isTerminalCtrlACompatActive,
   resolveShortcutBindings,
   SHORTCUT_ACTIONS,
+  TERMINAL_CTRL_A_COMPAT_BINDING,
 } from '@anvilary/workbench-shared/shortcuts';
 import { AGENT_UI, composerShortcuts, type Shortcut } from '../agents/agent-ui.js';
+import { terminalCtrlAPassthrough } from '../terminals/terminal-shortcut-preference.js';
 import { t } from '../../i18n/index.js';
 import { tRich } from '../../i18n/rich.js';
 import { SHORTCUT_ACTION_LABEL_KEYS } from './shortcut-registry.js';
@@ -34,10 +37,17 @@ import { SUPPORT_URL } from './support.js';
 function appShortcuts(overrides?: ShortcutOverrides): readonly Shortcut[] {
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const resolved = resolveShortcutBindings(overrides ?? {});
-  return SHORTCUT_ACTIONS.filter((action) => resolved[action.id] !== null).map((action) => ({
+  const items = SHORTCUT_ACTIONS.filter((action) => resolved[action.id] !== null).map((action) => ({
     keys: formatShortcutBinding(resolved[action.id], isMac),
     description: t(SHORTCUT_ACTION_LABEL_KEYS[action.id]),
   }));
+  if (isTerminalCtrlACompatActive(overrides, terminalCtrlAPassthrough())) {
+    items.push({
+      keys: formatShortcutBinding(TERMINAL_CTRL_A_COMPAT_BINDING, isMac),
+      description: t('shortcuts.action.terminal.selectAll'),
+    });
+  }
+  return items;
 }
 
 /*

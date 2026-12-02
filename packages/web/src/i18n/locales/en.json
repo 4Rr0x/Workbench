@@ -1571,6 +1571,7 @@
   "shortcuts.context.workspace": "Workspace",
   "shortcuts.editor.clear": "Clear",
   "shortcuts.editor.cliReferenceToggle": "Native CLI & composer reference",
+  "shortcuts.editor.compatAliasCtrlA": "Also active: {{binding}} (Settings > Terminal)",
   "shortcuts.editor.defaultLabel": "Default",
   "shortcuts.editor.disabled": "Disabled",
   "shortcuts.editor.filterPlaceholder": "Filter actions or shortcuts...",

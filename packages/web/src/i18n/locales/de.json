@@ -1571,6 +1571,7 @@
   "shortcuts.context.workspace": "Arbeitsbereich",
   "shortcuts.editor.clear": "Löschen",
   "shortcuts.editor.cliReferenceToggle": "Native CLI- & Eingabe-Referenz",
+  "shortcuts.editor.compatAliasCtrlA": "Ebenfalls aktiv: {{binding}} (Einstellungen > Terminal)",
   "shortcuts.editor.defaultLabel": "Standard",
   "shortcuts.editor.disabled": "Deaktiviert",
   "shortcuts.editor.filterPlaceholder": "Aktionen oder Kürzel filtern...",
