@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   AgencyCliProfile,
   AgencyProject,
@@ -87,6 +87,17 @@ export function SessionManagerView({
     () => sessions.filter((s) => s.tab?.current !== false),
     [sessions],
   );
+
+  // Dismiss stale terminate confirmation if the session exited or was replaced by another session on the same tab.
+  useEffect(() => {
+    if (!confirmTerminate) return;
+    const stillActive = currentSessions.some(
+      (s) => s.id === confirmTerminate.id && isLiveLifecycle(s.lifecycle),
+    );
+    if (!stillActive) {
+      setConfirmTerminate(null);
+    }
+  }, [confirmTerminate, currentSessions]);
 
   const counts = useMemo(() => {
     let running = 0;

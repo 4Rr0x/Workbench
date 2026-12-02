@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AgencyCliProfile, AgencyRuntimeSession, AgencyWorkspace, CliProfileId,
-  EditorTab, MawActivityState, RecentlyClosedTab, SplitDirection, TerminalClosePolicy, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
+  EditorTab, MawActivityState, RecentlyClosedTab, RuntimeSessionId, SplitDirection, TerminalClosePolicy, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
   BrowserFavorite,
 } from '@anvilary/workbench-shared';
 import {
@@ -755,6 +755,7 @@ export const WorkspaceView = memo(function WorkspaceView({
                 workspaceId: workspace.id,
                 tabId: tab.id,
                 action: act,
+                ...(act === 'terminate' || act === 'close' ? { expectedSessionId: tab.session.id } : {}),
               },
       );
     } catch (reason) {
@@ -814,16 +815,21 @@ export const WorkspaceView = memo(function WorkspaceView({
     void close(tab);
   }, [closing?.id, terminalClosePolicy, unsavedTabIds]);
 
-  // If a session exits or closes while its running-terminal confirmation is open, dismiss stale dialog.
+  // If a session exits, closes, or is replaced while its running-terminal confirmation is open, dismiss stale dialog.
   useEffect(() => {
     if (!closing || closing.kind !== 'native') return;
     const current = tabs.find((candidate) => candidate.id === closing.id);
-    if (!current || (current.kind === 'native' && !['starting', 'running', 'stopping'].includes(current.session.lifecycle))) {
+    if (
+      !current ||
+      current.kind !== 'native' ||
+      current.session.id !== closing.session.id ||
+      !['starting', 'running', 'stopping'].includes(current.session.lifecycle)
+    ) {
       setClosing(null);
     }
   }, [closing, tabs]);
 
-  async function terminateDetachedSession(tabId: string) {
+  async function terminateDetachedSession(tabId: string, expectedSessionId?: RuntimeSessionId) {
     if (!onlineRef.current || closingInFlight.current.has(tabId)) return;
     closingInFlight.current.add(tabId);
     setError(null);
@@ -835,6 +841,7 @@ export const WorkspaceView = memo(function WorkspaceView({
           workspaceId: workspace.id,
           tabId,
           action: 'terminate',
+          ...(expectedSessionId ? { expectedSessionId } : {}),
         });
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -1139,8 +1146,8 @@ export const WorkspaceView = memo(function WorkspaceView({
           onReopenTab={(tabId) => {
             void reopenClosedTab(tabId);
           }}
-          onTerminateDetachedSession={(tabId) => {
-            void terminateDetachedSession(tabId);
+          onTerminateDetachedSession={(tabId, expectedSessionId) => {
+            void terminateDetachedSession(tabId, expectedSessionId);
           }}
           onSplit={handleSplit}
           onClosePane={handleClosePane}

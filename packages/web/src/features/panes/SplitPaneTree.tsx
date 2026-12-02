@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, SplitDirection, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
+import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, RuntimeSessionId, SplitDirection, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { countLeaves, getPaneNodes, MAX_LEAVES, type LayoutPaneNode, type LayoutNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { createPortal } from 'react-dom';
 import { useDroppable, useDragOperation } from '@dnd-kit/react';
@@ -57,7 +57,7 @@ interface Props {
   closedTabs?: readonly RecentlyClosedTab[];
   detachedSessions?: readonly AgencyRuntimeSession[];
   onReopenTab?: (tabId?: string) => void;
-  onTerminateDetachedSession?: (tabId: string) => void;
+  onTerminateDetachedSession?: (tabId: string, expectedSessionId?: RuntimeSessionId) => void;
   onSplit: (targetPaneId: string, direction: SplitDirection, tabIdToMove?: string) => void;
   onClosePane: (paneId: string, closeAllTabs?: boolean) => void | Promise<void>;
   onToggleMaximize: (paneId: string) => void;

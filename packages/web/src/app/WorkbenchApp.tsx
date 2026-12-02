@@ -994,6 +994,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                     workspaceId: session.workspaceId,
                     tabId: session.tab.id,
                     action: 'terminate',
+                    expectedSessionId: session.id,
                   });
                 }}
                 onViewHistory={async (session: AgencyRuntimeSession) => {

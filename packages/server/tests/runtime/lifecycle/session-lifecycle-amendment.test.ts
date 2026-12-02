@@ -18,7 +18,10 @@ import { BrowserTabAdapter } from '../../../src/features/browser/browser-tab-ada
 import { BrowserTabStore } from '../../../src/features/browser/browser-tab-store.js';
 import { EditorTabAdapter } from '../../../src/features/editor/editor-tab-adapter.js';
 import { EditorTabStore } from '../../../src/features/editor/editor-tab-store.js';
-import { AgencySessionRuntime } from '../../../src/features/sessions/session-runtime.js';
+import {
+  AgencyRuntimeError,
+  AgencySessionRuntime,
+} from '../../../src/features/sessions/session-runtime.js';
 import { SplitAgencySessionStore } from '../../../src/features/sessions/session-store.js';
 import { AppSettingsService } from '../../../src/features/settings/app-settings-service.js';
 import { SettingsStore } from '../../../src/features/settings/settings-store.js';
@@ -432,4 +435,174 @@ test('SettingsStore & AppSettingsService: migrates legacy settings, validates sh
   });
   const raw = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.equal(raw.terminalClosePolicy, 'keep');
+});
+
+test('F1 real PTY: bind terminate/close to expectedSessionId, block stale confirmation on replacement session, and preserve replacement PID', { skip: process.platform !== 'linux', timeout: 25000 }, async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'wb18-f1-expected-session-'));
+  const workDir = path.join(root, 'repo');
+  await mkdir(workDir, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const workspaceStore = new AgencyWorkspaceStore(path.join(root, 'workspaces.json'));
+  await workspaceStore.load();
+  const project = await workspaceStore.createProject('F1Project');
+  const workspace = await workspaceStore.createWorkspace(project.id, 'Main', workDir);
+  const lock = new WorkspaceMutex();
+
+  const registry = new TerminalRegistry(
+    new AgentRegistry([]),
+    { file: '/bin/bash', args: ['--norc', '--noprofile', '-i'], name: 'bash' },
+    new DisposableOpenTabsStore() as unknown as OpenTabsStore,
+    undefined,
+    undefined,
+    undefined,
+    { persistentPty: false },
+  );
+  t.after(() => registry.disposeAll());
+
+  const runtime = new AgencySessionRuntime({
+    registry,
+    store: new SplitAgencySessionStore(path.join(root, 'sessions.json')),
+    profiles: { resolveLaunch: async () => { throw new Error('unused'); } },
+    workspaces: {
+      protectedDirectories: () => [],
+      withSessionReservation: (id, work) => lock.runExclusive(id, () => work(workspaceStore.getWorkspace(id))),
+    },
+  });
+  await runtime.initialize();
+  t.after(() => runtime.dispose());
+
+  const browser = new BrowserTabAdapter({ store: new BrowserTabStore(path.join(root, 'web.json')), workspaceStore });
+  await browser.restore();
+  const editor = new EditorTabAdapter({ store: new EditorTabStore(path.join(root, 'editor.json')), workspaceStore });
+  await editor.restore();
+  const layouts = new AgencyLayoutStore(path.join(root, 'layouts.json'));
+  await layouts.initialize();
+
+  const coordinator = new AgencyTabCoordinator(runtime, browser, workspaceStore, () => {}, layouts, editor);
+
+  // 1. Intended session termination succeeds with matching expectedSessionId
+  const normalTab = await coordinator.createNative({
+    type: 'agency.session.create',
+    requestId: 'create-normal',
+    workspaceId: workspace.id,
+    kind: 'terminal',
+    cols: 80,
+    rows: 24,
+  });
+  assert.ok(normalTab.tab && normalTab.terminalId);
+  await coordinator.nativeAction({
+    type: 'agency.tab.action',
+    requestId: 'terminate-normal',
+    workspaceId: workspace.id,
+    tabId: normalTab.tab.id,
+    action: 'terminate',
+    expectedSessionId: normalTab.id,
+  });
+  await until(() => !registry.has(normalTab.terminalId!));
+
+  // 2. Replacement session on same tabId after resume is NOT terminated by stale confirmation
+  const s1 = await coordinator.createNative({
+    type: 'agency.session.create',
+    requestId: 'create-s1',
+    workspaceId: workspace.id,
+    kind: 'terminal',
+    cols: 80,
+    rows: 24,
+  });
+  assert.ok(s1.tab && s1.terminalId);
+  const sharedTabId = s1.tab.id;
+
+  // Exit S1 so the tab becomes resumable while retaining the same tabId
+  registry.close(s1.terminalId);
+  await until(() => runtime.get(s1.id)?.lifecycle === 'exited');
+
+  await coordinator.nativeAction({
+    type: 'agency.tab.action',
+    requestId: 'resume-s2',
+    workspaceId: workspace.id,
+    tabId: sharedTabId,
+    action: 'resume',
+  });
+  const s2 = runtime.list(workspace.id).find((s) => s.tab?.id === sharedTabId && s.tab.current);
+  assert.ok(s2 && s2.id !== s1.id && s2.terminalId && s2.lifecycle === 'running');
+  const desc2 = registry.get(s2.terminalId);
+  assert.ok(desc2 && desc2.alive && typeof desc2.pid === 'number' && desc2.pid > 0);
+  const pid2 = desc2.pid;
+
+  // Stale terminate carrying S1's session ID must fail with conflict and leave S2 untouched
+  await assert.rejects(
+    coordinator.nativeAction({
+      type: 'agency.tab.action',
+      requestId: 'stale-terminate-s1',
+      workspaceId: workspace.id,
+      tabId: sharedTabId,
+      action: 'terminate',
+      expectedSessionId: s1.id,
+    }),
+    (err) => err instanceof AgencyRuntimeError && err.code === 'conflict',
+  );
+
+  // Stale close carrying S1's session ID must also fail with conflict
+  await assert.rejects(
+    coordinator.nativeAction({
+      type: 'agency.tab.action',
+      requestId: 'stale-close-s1',
+      workspaceId: workspace.id,
+      tabId: sharedTabId,
+      action: 'close',
+      expectedSessionId: s1.id,
+    }),
+    (err) => err instanceof AgencyRuntimeError && err.code === 'conflict',
+  );
+
+  // Replacement process S2 retains exact PID and remains usable
+  const s2After = runtime.get(s2.id);
+  const desc2After = registry.get(s2.terminalId);
+  assert.equal(s2After?.lifecycle, 'running');
+  assert.equal(s2After?.tab?.current, true);
+  assert.equal(s2After?.tab?.closedAt, null);
+  assert.equal(desc2After?.alive, true);
+  assert.equal(desc2After?.pid, pid2);
+  let output2 = '';
+  const onOutput2 = (id: TerminalId, chunk: string) => {
+    if (id === s2.terminalId) output2 += chunk;
+  };
+  registry.on('output', onOutput2);
+  t.after(() => { registry.off('output', onOutput2); });
+  assert.equal(registry.write(s2.terminalId, 'echo WB18_F1_STILL_USABLE\n'), true);
+  await until(() => output2.includes('WB18_F1_STILL_USABLE'));
+
+  // 3. Concurrent termination (valid expectedSessionId) + stale request + reopen stay deterministic
+  const [validTerm, staleConcurrent, reopenConcurrent] = await Promise.allSettled([
+    coordinator.nativeAction({
+      type: 'agency.tab.action',
+      requestId: 'conc-valid-term',
+      workspaceId: workspace.id,
+      tabId: sharedTabId,
+      action: 'terminate',
+      expectedSessionId: s2.id,
+    }),
+    coordinator.nativeAction({
+      type: 'agency.tab.action',
+      requestId: 'conc-stale-term',
+      workspaceId: workspace.id,
+      tabId: sharedTabId,
+      action: 'terminate',
+      expectedSessionId: s1.id,
+    }),
+    coordinator.reopenTab({
+      type: 'agency.tab.reopen',
+      requestId: 'conc-reopen',
+      workspaceId: workspace.id,
+      tabId: sharedTabId,
+    }),
+  ]);
+  assert.equal(validTerm.status, 'fulfilled');
+  assert.equal(staleConcurrent.status, 'rejected');
+  assert.ok(staleConcurrent.reason instanceof AgencyRuntimeError && staleConcurrent.reason.code === 'conflict');
+  assert.equal(reopenConcurrent.status, 'rejected');
+  assert.ok(reopenConcurrent.reason instanceof AgencyRuntimeError);
+  await until(() => !registry.has(s2.terminalId!));
+  assert.equal(runtime.get(s2.id)?.lifecycle, 'exited');
 });

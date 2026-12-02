@@ -70,3 +70,45 @@ test('each message type is owned by exactly one family parser', async () => {
     assert.equal(owners.length, 1, `${row.kind} ${String(record['type'])} owned by ${owners.join(', ') || 'nobody'}`);
   }
 });
+
+test('agency.tab.action accepts valid optional expectedSessionId and rejects invalid values', () => {
+  const ws = '11111111-1111-4111-8111-111111111111';
+  const tab = '22222222-2222-4222-8222-222222222222';
+  const sid = '33333333-3333-4333-8333-333333333333';
+
+  const parsed = parseClientMessage(JSON.stringify({
+    type: 'agency.tab.action',
+    requestId: 'req-1',
+    workspaceId: ws,
+    tabId: tab,
+    action: 'terminate',
+    expectedSessionId: sid,
+  }));
+  assert.deepEqual(parsed, {
+    type: 'agency.tab.action',
+    requestId: 'req-1',
+    workspaceId: ws,
+    tabId: tab,
+    action: 'terminate',
+    expectedSessionId: sid,
+  });
+
+  // Backwards compatibility when omitted
+  assert.ok(parseClientMessage(JSON.stringify({
+    type: 'agency.tab.action',
+    requestId: 'req-2',
+    workspaceId: ws,
+    tabId: tab,
+    action: 'terminate',
+  })));
+
+  // Reject malformed expectedSessionId
+  assert.equal(parseClientMessage(JSON.stringify({
+    type: 'agency.tab.action',
+    requestId: 'req-bad',
+    workspaceId: ws,
+    tabId: tab,
+    action: 'terminate',
+    expectedSessionId: 'not-a-valid-id',
+  })), null);
+});

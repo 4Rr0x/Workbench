@@ -203,7 +203,7 @@ export class AgencySessionRuntime extends EventEmitter {
   private readonly launches = new Map<string, Promise<AgencyRuntimeSession>>();
   private readonly finishing = new Map<RuntimeSessionId, Promise<AgencyRuntimeSession>>();
   private readonly nativeTurnWatchers = new Map<RuntimeSessionId, CodexTurnWatcher>();
-  private readonly closingTabs = new Map<string, Promise<void>>();
+  private readonly closingTabs = new Map<string, { promise: Promise<void>; sessionId: RuntimeSessionId }>();
 
   constructor(options: AgencyRuntimeOptions) {
     super();
@@ -734,24 +734,41 @@ export class AgencySessionRuntime extends EventEmitter {
     tabId: string,
     action: 'select' | 'close' | 'resume' | 'terminate',
     closeMeta?: CloseTabHistoryMeta,
+    options?: { expectedSessionId?: RuntimeSessionId },
   ): Promise<void> {
     checkId(workspaceId); checkId(tabId);
+    if (options?.expectedSessionId !== undefined) checkId(options.expectedSessionId);
+    const expectedSessionId = options?.expectedSessionId;
     if (action === 'terminate') {
       const existing = this.closingTabs.get(tabId);
-      if (existing) return existing;
+      if (existing) {
+        if (expectedSessionId && existing.sessionId !== expectedSessionId) {
+          throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+        }
+        return existing.promise;
+      }
     }
     const source = action === 'terminate'
       ? this.list(workspaceId).find(s => s.tab?.id === tabId && s.tab.current)
       : this.list(workspaceId).find(s => s.tab?.id === tabId && s.tab.current && !s.tab.closedAt);
-    if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+    if (!source) {
+      if (expectedSessionId && this.list(workspaceId).some(s => s.id === expectedSessionId)) {
+        throw new AgencyRuntimeError('conflict', 'Target session has already been replaced or closed');
+      }
+      throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+    }
+    if (expectedSessionId && source.id !== expectedSessionId) {
+      throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+    }
     if (action === 'resume') { await this.resumeTab(workspaceId, tabId); return; }
     if (action === 'terminate') {
+      const targetSessionId = source.id;
       const terminatePromise = (async () => {
         try {
           if (ACTIVE.has(source.lifecycle)) {
-            await this.stop(source.id);
+            await this.stop(targetSessionId);
             const deadline = Date.now() + 5000;
-            while (ACTIVE.has(this.sessions.get(source.id)?.lifecycle ?? 'exited')) {
+            while (ACTIVE.has(this.sessions.get(targetSessionId)?.lifecycle ?? 'exited')) {
               if (Date.now() >= deadline) throw new AgencyRuntimeError('session-unavailable', 'Termination not confirmed; tab remains visible');
               await new Promise(resolve => setTimeout(resolve, 20));
             }
@@ -762,15 +779,19 @@ export class AgencySessionRuntime extends EventEmitter {
           }
           await this.workspaces.withSessionReservation(workspaceId, async () => {
             const rows = this.list(workspaceId);
-            const wasSelected = rows.find(s => s.tab?.id === tabId && s.tab.current)?.tab?.selected;
+            const currentOwner = rows.find(s => s.tab?.id === tabId && s.tab.current);
+            if (currentOwner && currentOwner.id !== targetSessionId) {
+              throw new AgencyRuntimeError('conflict', 'Target session was replaced before termination completed');
+            }
+            const wasSelected = rows.find(s => s.id === targetSessionId && s.tab?.current)?.tab?.selected;
             const next = rows.filter(s => s.tab?.current && !s.tab.closedAt && s.tab.id !== tabId).sort((a,b) => a.tab!.order - b.tab!.order)[0];
             const changed: AgencyRuntimeSession[] = [];
             for (const row of rows) {
               if (!row.tab) continue;
               const tab = { ...row.tab };
               const updatedAt = AT_LEAST_NOW(row.updatedAt);
-              const markStopped = tab.id === tabId;
-              if (tab.id === tabId) {
+              const markStopped = row.id === targetSessionId;
+              if (row.id === targetSessionId) {
                 tab.closedAt = tab.closedAt ?? updatedAt;
                 tab.selected = false;
                 tab.closedSeq = null;
@@ -803,7 +824,7 @@ export class AgencySessionRuntime extends EventEmitter {
           this.closingTabs.delete(tabId);
         }
       })();
-      this.closingTabs.set(tabId, terminatePromise);
+      this.closingTabs.set(tabId, { promise: terminatePromise, sessionId: targetSessionId });
       return terminatePromise;
     }
     if (action === 'close') {

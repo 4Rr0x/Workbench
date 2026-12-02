@@ -15,7 +15,7 @@ import { handleEditorTabMessage } from '../editor/editor-tab-request-handler.js'
  */
 export class AgencyTabCoordinator {
   readonly mutations = new WorkspaceMutex();
-  private readonly inFlightCloses = new Map<string, Promise<void>>();
+  private readonly inFlightCloses = new Map<string, { promise: Promise<void>; sessionId: RuntimeSessionId }>();
   private lastNativeSnapshot: string | undefined;
   private lastBrowserSnapshot: string | undefined;
   private lastEditorSnapshot: string | undefined;
@@ -423,14 +423,29 @@ export class AgencyTabCoordinator {
       }
 
       const existing = this.inFlightCloses.get(message.tabId);
-      if (existing) return existing;
+      if (existing) {
+        if (message.expectedSessionId && existing.sessionId !== message.expectedSessionId) {
+          throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+        }
+        return existing.promise;
+      }
 
       return this.mutations.runExclusive(message.workspaceId, async () => {
         try {
           const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current && !s.tab.closedAt);
-          if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+          if (!source) {
+            if (message.expectedSessionId && this.native.list(message.workspaceId).some(s => s.id === message.expectedSessionId)) {
+              throw new AgencyRuntimeError('conflict', 'Target session has already been replaced or closed');
+            }
+            throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+          }
+          if (message.expectedSessionId && source.id !== message.expectedSessionId) {
+            throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+          }
           const closedMeta = this.allocateClosedMeta(message.workspaceId, message.tabId);
-          await this.native.tabAction(message.workspaceId, message.tabId, 'close', closedMeta);
+          await this.native.tabAction(message.workspaceId, message.tabId, 'close', closedMeta, {
+            expectedSessionId: message.expectedSessionId,
+          });
           await this.selectFallback(message.workspaceId);
           await this.enforceClosedHistoryCap(message.workspaceId);
         } finally {
@@ -441,19 +456,46 @@ export class AgencyTabCoordinator {
 
     if (message.type === 'agency.tab.action' && message.action === 'terminate') {
       const existing = this.inFlightCloses.get(message.tabId);
-      if (existing) return existing;
+      if (existing) {
+        if (message.expectedSessionId && existing.sessionId !== message.expectedSessionId) {
+          throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+        }
+        return existing.promise;
+      }
+
+      const initialSource = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current);
+      if (!initialSource) {
+        if (message.expectedSessionId && this.native.list(message.workspaceId).some(s => s.id === message.expectedSessionId)) {
+          throw new AgencyRuntimeError('conflict', 'Target session has already been replaced or closed');
+        }
+        throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+      }
+      if (message.expectedSessionId && initialSource.id !== message.expectedSessionId) {
+        throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+      }
+      const targetSessionId = message.expectedSessionId ?? initialSource.id;
 
       const terminatePromise = (async () => {
         try {
           await this.mutations.runExclusive(message.workspaceId, async () => {
             const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current);
-            if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+            if (!source) {
+              if (this.native.list(message.workspaceId).some(s => s.id === targetSessionId)) {
+                throw new AgencyRuntimeError('conflict', 'Target session has already been replaced or closed');
+              }
+              throw new AgencyRuntimeError('not-found', 'Tab does not exist');
+            }
+            if (source.id !== targetSessionId) {
+              throw new AgencyRuntimeError('conflict', 'Target session has changed and is no longer the confirmed session');
+            }
             if (!source.tab?.closedAt && source.tab?.selected) {
               await this.selectFallback(message.workspaceId, message.tabId);
             }
           });
 
-          await this.native.tabAction(message.workspaceId, message.tabId, 'terminate');
+          await this.native.tabAction(message.workspaceId, message.tabId, 'terminate', undefined, {
+            expectedSessionId: targetSessionId,
+          });
 
           await this.mutations.runExclusive(message.workspaceId, async () => {
             try {
@@ -467,7 +509,7 @@ export class AgencyTabCoordinator {
         }
       })();
 
-      this.inFlightCloses.set(message.tabId, terminatePromise);
+      this.inFlightCloses.set(message.tabId, { promise: terminatePromise, sessionId: targetSessionId });
       return terminatePromise;
     }
 
@@ -513,7 +555,7 @@ export class AgencyTabCoordinator {
   }> {
     if (message.tabId) {
       const terminating = this.inFlightCloses.get(message.tabId);
-      if (terminating) await terminating;
+      if (terminating) await terminating.promise;
     }
 
     return this.mutations.runExclusive(message.workspaceId, async () => {

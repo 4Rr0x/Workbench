@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
+import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, RuntimeSessionId, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
 import { getActionShortcutLabel, useResolvedShortcuts } from '../settings/shortcut-registry.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
@@ -43,7 +43,7 @@ interface Props {
   closedTabs?: readonly RecentlyClosedTab[];
   detachedSessions?: readonly AgencyRuntimeSession[];
   onReopenTab?: (tabId?: string) => void;
-  onTerminateDetachedSession?: (tabId: string) => void;
+  onTerminateDetachedSession?: (tabId: string, expectedSessionId?: RuntimeSessionId) => void;
   onSplitRight: () => void;
   onSplitDown: () => void;
   onToggleMaximize: () => void;
@@ -561,7 +561,8 @@ export function PaneHeader({
                           disabled={!online || busy}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onTerminateDetachedSession(entry.tabId);
+                            const matchSession = detachedSessions.find((s) => s.tab?.id === entry.tabId);
+                            onTerminateDetachedSession(entry.tabId, matchSession?.id);
                           }}
                         >
                           ×
@@ -604,7 +605,7 @@ export function PaneHeader({
                               disabled={!online || busy}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onTerminateDetachedSession(tabId);
+                                onTerminateDetachedSession(tabId, session.id);
                               }}
                             >
                               ×

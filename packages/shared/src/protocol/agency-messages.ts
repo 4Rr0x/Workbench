@@ -294,7 +294,12 @@ export type AgencyClientMessage =
       cols: number;
       rows: number;
     })
-  | (AgencyClientRequest<'agency.tab.action'> & { workspaceId: WorkspaceId; tabId: string; action: 'select' | 'close' | 'resume' | 'terminate' })
+  | (AgencyClientRequest<'agency.tab.action'> & {
+      workspaceId: WorkspaceId;
+      tabId: string;
+      action: 'select' | 'close' | 'resume' | 'terminate';
+      expectedSessionId?: RuntimeSessionId;
+    })
   | (AgencyClientRequest<'agency.tab.reopen'> & { workspaceId: WorkspaceId; tabId?: string; targetPaneId?: string })
   | (AgencyClientRequest<'agency.closedTabs.list'> & { workspaceId?: WorkspaceId })
   | (AgencyClientRequest<'agency.tab.rename'> & { workspaceId: WorkspaceId; tabId: string; name: string })
@@ -650,8 +655,16 @@ export function parseAgencyClientMessage(raw: unknown): AgencyClientMessage | nu
       };
     }
     case 'agency.tab.action': {
-      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'action']) || !isValidId(raw.workspaceId) || !isValidId(raw.tabId) || !['select', 'close', 'resume', 'terminate'].includes(raw.action as string)) return null;
-      return { type: 'agency.tab.action', requestId, workspaceId: raw.workspaceId as WorkspaceId, tabId: raw.tabId as string, action: raw.action as 'select' | 'close' | 'resume' | 'terminate' };
+      if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'action', 'expectedSessionId']) || !isValidId(raw.workspaceId) || !isValidId(raw.tabId) || !['select', 'close', 'resume', 'terminate'].includes(raw.action as string)) return null;
+      if (raw['expectedSessionId'] !== undefined && !isValidId(raw['expectedSessionId'])) return null;
+      return {
+        type: 'agency.tab.action',
+        requestId,
+        workspaceId: raw.workspaceId as WorkspaceId,
+        tabId: raw.tabId as string,
+        action: raw.action as 'select' | 'close' | 'resume' | 'terminate',
+        ...(raw['expectedSessionId'] !== undefined ? { expectedSessionId: raw['expectedSessionId'] as RuntimeSessionId } : {}),
+      };
     }
     case 'agency.tab.reopen': {
       if (!hasOnlyKeys(raw, ['type', 'requestId', 'workspaceId', 'tabId', 'targetPaneId']) || !isValidId(raw['workspaceId'])) return null;
