@@ -119,15 +119,76 @@ function Harness() {
         closedAt: null,
       };
       const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
+      const nextEditors = snap.editorTabs.map((t) => ({ ...t, selected: false }));
       const nextWeb = [...snap.webTabs.map((w) => ({ ...w, selected: false })), created];
-      stateRef.current = { ...snap, sessions: nextSessions, webTabs: nextWeb };
+      stateRef.current = { ...snap, sessions: nextSessions, editorTabs: nextEditors, webTabs: nextWeb };
       setSessions(nextSessions);
+      setEditorTabs(nextEditors);
       setWebTabs(nextWeb);
       return { type: 'agency.webTab.created', requestId: message.requestId, tab: created };
+    }
+    if (message.type === 'agency.webTab.close') {
+      const closedAt = new Date().toISOString();
+      const closedSeq = ++seqRef.current;
+      const currentOpen = [
+        ...snap.sessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
+        ...snap.editorTabs.filter((t) => !t.closedAt).map((t) => t.id),
+        ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
+      ];
+      const preCloseLayout = reconcileLayout(snap.savedLayout, ws, currentOpen);
+      let closedPaneId = preCloseLayout.focusedPaneId ?? 'pane-1';
+      let closedPaneIndex = null;
+      for (const p of getPaneNodes(preCloseLayout.tree)) {
+        const idx = p.tabIds.indexOf(message.tabId);
+        if (idx !== -1) {
+          closedPaneId = p.id;
+          closedPaneIndex = idx;
+          break;
+        }
+      }
+      let closedWeb = null;
+      const nextWeb = snap.webTabs.map((w) => {
+        if (w.id === message.tabId) {
+          closedWeb = w;
+          return { ...w, closedAt, selected: false, closedSeq, closedPaneId, closedPaneIndex };
+        }
+        return w;
+      });
+      let nextClosed = snap.closedTabs;
+      if (closedWeb) {
+        nextClosed = [
+          {
+            tabId: closedWeb.id, workspaceId: ws, kind: 'web', title: closedWeb.title,
+            order: closedWeb.order, paneId: closedPaneId, paneIndex: closedPaneIndex,
+            closedAt, closedSeq, url: closedWeb.url, provider: closedWeb.provider,
+          },
+          ...snap.closedTabs.filter((c) => c.tabId !== message.tabId),
+        ].slice(0, 20);
+        setClosedTabs(nextClosed);
+      }
+      stateRef.current = { ...snap, webTabs: nextWeb, closedTabs: nextClosed };
+      setWebTabs(nextWeb);
+      return { type: 'agency.webTab.closed', requestId: message.requestId, tab: closedWeb };
     }
     if (message.type === 'agency.editorTab.close') {
       const closedAt = new Date().toISOString();
       const closedSeq = ++seqRef.current;
+      const currentOpen = [
+        ...snap.sessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
+        ...snap.editorTabs.filter((t) => !t.closedAt).map((t) => t.id),
+        ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
+      ];
+      const preCloseLayout = reconcileLayout(snap.savedLayout, ws, currentOpen);
+      let closedPaneId = preCloseLayout.focusedPaneId ?? 'pane-1';
+      let closedPaneIndex = null;
+      for (const p of getPaneNodes(preCloseLayout.tree)) {
+        const idx = p.tabIds.indexOf(message.tabId);
+        if (idx !== -1) {
+          closedPaneId = p.id;
+          closedPaneIndex = idx;
+          break;
+        }
+      }
       let closedEditor = null;
       const nextEditors = snap.editorTabs.map((t) => {
         if (t.id === message.tabId) {
@@ -140,7 +201,7 @@ function Harness() {
         const nextClosed = [
           {
             tabId: closedEditor.id, workspaceId: ws, kind: 'editor', title: closedEditor.title,
-            order: closedEditor.order, paneId: snap.savedLayout?.focusedPaneId ?? 'pane-1', paneIndex: closedEditor.order,
+            order: closedEditor.order, paneId: closedPaneId, paneIndex: closedPaneIndex,
             closedAt, closedSeq, filePath: closedEditor.filePath,
           },
           ...snap.closedTabs.filter((c) => c.tabId !== message.tabId),
@@ -159,6 +220,7 @@ function Harness() {
       const currentOpen = [
         ...snap.sessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
         ...snap.editorTabs.filter((t) => !t.closedAt).map((t) => t.id),
+        ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
       ];
       const preCloseLayout = reconcileLayout(snap.savedLayout, ws, currentOpen);
       let closedPaneId = preCloseLayout.focusedPaneId ?? null;
@@ -184,6 +246,7 @@ function Harness() {
         const remainingOpen = [
           ...nextSessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
           ...snap.editorTabs.filter((t) => !t.closedAt).map((t) => t.id),
+          ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
         ];
         nextLayout = reconcileLayout(snap.savedLayout, ws, remainingOpen);
         setSavedLayout(nextLayout);
@@ -250,16 +313,20 @@ function Harness() {
       const nextEditors = snap.editorTabs.map((t) => (
         t.id === target.tabId ? { ...t, closedAt: null, selected: true, closedSeq: null } : { ...t, selected: false }
       ));
+      const nextWeb = snap.webTabs.map((w) => (
+        w.id === target.tabId ? { ...w, closedAt: null, selected: true, closedSeq: null } : { ...w, selected: false }
+      ));
       const nextOpen = [
         ...nextSessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
         ...nextEditors.filter((t) => !t.closedAt).map((t) => t.id),
-        ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
+        ...nextWeb.filter((w) => !w.closedAt).map((w) => w.id),
       ];
       const nextLayout = restoreReopenedTabLayout(reconcileLayout(snap.savedLayout, ws, nextOpen), target.tabId, target.paneId, target.paneIndex);
-      stateRef.current = { ...snap, sessions: nextSessions, editorTabs: nextEditors, closedTabs: nextClosed, savedLayout: nextLayout };
+      stateRef.current = { ...snap, sessions: nextSessions, editorTabs: nextEditors, webTabs: nextWeb, closedTabs: nextClosed, savedLayout: nextLayout };
       setClosedTabs(nextClosed);
       setSessions(nextSessions);
       setEditorTabs(nextEditors);
+      setWebTabs(nextWeb);
       setSavedLayout(nextLayout);
       return {
         type: 'agency.tab.reopened',
@@ -777,6 +844,227 @@ ${fixture}
   const sent = await page.evaluate(() => window.sent.map((m) => `${m.type}:${m.action || ''}`));
   assert.equal(sent.includes('agency.tab.reopen:'), false, 'clicking X must not reopen the terminal');
   assert.equal(sent.includes('agency.tab.action:terminate'), true, 'clicking X must emit explicit terminate');
+
+  assert.deepEqual(errors, []);
+});
+
+test('Middle-mouse tab closure: closes active/inactive terminal, browser, and editor tabs across split panes without selecting, autoscrolling, or interfering with content', { timeout: 60000 }, async (t) => {
+  const executablePath = browserExecutable();
+  if (!executablePath) {
+    t.skip('Chromium is not installed');
+    return;
+  }
+
+  const bundle = await build({
+    stdin: { contents: fixture, loader: 'tsx', resolveDir: WEB_ROOT },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    jsx: 'automatic',
+    loader: { '.css': 'empty' },
+    logLevel: 'silent',
+  });
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/bundle.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end(bundle.outputFiles[0].text);
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<!doctype html><html><head><style>html,body,#root{height:100%;margin:0}.agency-workspace-view{display:flex;flex-direction:column;height:100%}.wb-split-workspace-content{flex:1;display:flex;min-height:0}.wb-split-container{display:flex;flex:1;min-width:0;min-height:0}.wb-split-pane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}.wb-pane-header{display:flex;align-items:center}.wb-pane-tabs{display:flex;overflow-x:auto}.wb-session-tab,.wb-tab-rename-row{display:flex;align-items:center}.wb-tab-name-input{width:64px;min-width:0}.wb-pane-body{flex:1;display:flex;min-height:0;min-width:0;position:relative}.wb-session-holder{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}.wb-session-holder[hidden],.wb-session-pane[hidden],.wb-terminal-park{display:none !important}</style></head><body><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  await page.goto('http://127.0.0.1:' + server.address().port);
+  await page.waitForFunction(() => window.terminals?.length === 1);
+
+  // Capture middle-mouse events directly so we can inspect e.defaultPrevented after dispatch even when propagation is stopped
+  await page.evaluate(() => {
+    window.middleDownEvents = [];
+    window.middleAuxEvents = [];
+    document.addEventListener('mousedown', (e) => {
+      if (e.button === 1) {
+        window.middleDownEvents.push({
+          event: e,
+          inTab: Boolean(e.target instanceof Element && e.target.closest('.wb-session-tab')),
+          inInput: Boolean(e.target instanceof Element && e.target.closest('input')),
+        });
+      }
+    }, true);
+    document.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        window.middleAuxEvents.push({
+          event: e,
+          inTab: Boolean(e.target instanceof Element && e.target.closest('.wb-session-tab')),
+        });
+      }
+    }, true);
+  });
+
+  // Create a browser tab (DuckDuckGo 11) via Ctrl+T+W, then re-focus Shell A terminal
+  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.keyboard.down('Control');
+  await page.keyboard.down('t');
+  await page.keyboard.down('w');
+  await page.keyboard.up('w');
+  await page.keyboard.up('t');
+  await page.keyboard.up('Control');
+  const webTabBtn = page.getByRole('tab', { name: /DuckDuckGo 11/ });
+  await webTabBtn.waitFor();
+  await page.getByRole('tab', { name: /Shell A/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.xterm-helper-textarea').length >= 1);
+  await page.locator('.xterm-helper-textarea').last().focus();
+
+  // 1. Middle-click INACTIVE terminal Shell B without selecting or focusing it first
+  await page.evaluate(() => { window.sent = []; window.middleDownEvents = []; });
+  const shellBTab = page.getByRole('tab', { name: /Shell B/ });
+  const scrollBefore = await page.locator('.wb-pane-tabs').first().evaluate((el) => el.scrollLeft);
+  await shellBTab.click({ button: 'middle' });
+  await shellBTab.waitFor({ state: 'detached' });
+
+  assert.equal(await page.getByRole('tab', { name: /Shell A/ }).getAttribute('aria-selected'), 'true', 'Shell A must remain selected');
+  assert.equal(
+    await page.evaluate(() => Boolean(document.activeElement?.classList.contains('xterm-helper-textarea'))),
+    true,
+    'Shell A terminal textarea must retain focus when closing inactive Shell B via middle-click',
+  );
+  const sentOnShellB = await page.evaluate(() => window.sent.map((m) => `${m.type}:${m.action || ''}:${m.tabId || ''}`));
+  assert.equal(sentOnShellB.some((s) => s.includes(':select:')), false, 'middle-click must not select inactive tab first');
+  assert.deepEqual(
+    sentOnShellB.filter((s) => s.startsWith('agency.tab.action:')),
+    [`agency.tab.action:close:${TAB_B}`],
+    'middle-click must emit exactly one non-destructive close action (never terminate)',
+  );
+  const downInfo = await page.evaluate(() => window.middleDownEvents.map((x) => ({
+    inTab: x.inTab,
+    inInput: x.inInput,
+    defaultPrevented: x.event.defaultPrevented,
+  })));
+  const auxInfo = await page.evaluate(() => window.middleAuxEvents.map((x) => ({
+    inTab: x.inTab,
+    defaultPrevented: x.event.defaultPrevented,
+  })));
+  assert.equal(downInfo.length, 1, 'mousedown inside tab must run once');
+  assert.equal(downInfo[0].inTab, true);
+  assert.equal(downInfo[0].defaultPrevented, true, 'middle mousedown on tab must prevent default autoscroll');
+  assert.equal(auxInfo.length, 1, 'auxclick inside tab must run once');
+  assert.equal(auxInfo[0].defaultPrevented, true, 'middle auxclick on tab must prevent default');
+  assert.equal(await page.locator('.wb-pane-tabs').first().evaluate((el) => el.scrollLeft), scrollBefore);
+
+  // 2. Middle-click INACTIVE browser tab DuckDuckGo 11 -> closes once without selecting
+  await page.evaluate(() => { window.sent = []; });
+  await webTabBtn.click({ button: 'middle' });
+  await webTabBtn.waitFor({ state: 'detached' });
+  const sentOnWeb = await page.evaluate(() => window.sent.map((m) => `${m.type}:${m.tabId || ''}`));
+  assert.equal(sentOnWeb.filter((s) => s.startsWith('agency.webTab.close:')).length, 1, 'middle-click must close browser tab once');
+  assert.equal(sentOnWeb.some((s) => s.includes('select')), false, 'middle-click on inactive browser tab must not select it');
+  assert.equal(await page.getByRole('tab', { name: /Shell A/ }).getAttribute('aria-selected'), 'true');
+
+  // 3. Middle-click clean editor tab dirty.ts -> closes once immediately without confirmation dialog
+  await page.evaluate(() => { window.sent = []; });
+  const editorTab = page.getByRole('tab', { name: /dirty\.ts/ });
+  await editorTab.click({ button: 'middle' });
+  await editorTab.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.agency-modal-backdrop').count(), 0);
+  const sentOnCleanEd = await page.evaluate(() => window.sent.map((m) => `${m.type}:${m.tabId || ''}`));
+  assert.deepEqual(sentOnCleanEd.filter((s) => s.startsWith('agency.editorTab.')), [`agency.editorTab.close:${TAB_EDITOR}`]);
+
+  // 4. Ctrl+Shift+T restores middle-closed editor, browser, and terminal tabs in LIFO order
+  await page.keyboard.press('Control+Shift+T');
+  await editorTab.waitFor();
+  await page.keyboard.press('Control+Shift+T');
+  await webTabBtn.waitFor();
+  await page.keyboard.press('Control+Shift+T');
+  await shellBTab.waitFor();
+
+  // 5. Dirty editor safeguard preserved on middle-click
+  await page.getByRole('tab', { name: /Shell A/ }).click();
+  await page.evaluate(() => { window.markEditorDirty(); window.sent = []; });
+  await editorTab.click({ button: 'middle' });
+  await page.waitForSelector('.agency-modal-backdrop');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await page.waitForSelector('.agency-modal-backdrop', { state: 'detached' });
+  await editorTab.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.sent.some((m) => m.type === 'agency.editorTab.close')), false, 'cancelling dirty guard must keep editor open');
+
+  // 6. Middle-click ACTIVE running terminal Shell A -> closes immediately & stays detached-running in history menu
+  await page.evaluate(() => { window.sent = []; });
+  await page.getByRole('tab', { name: /Shell A/ }).click({ button: 'middle' });
+  await page.getByRole('tab', { name: /Shell A/ }).waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => window.sent.some((m) => m.type === 'agency.tab.action' && m.action === 'terminate')),
+    false,
+    'middle-click must never terminate running terminal',
+  );
+  await page.locator('[data-closed-tabs-trigger]').click();
+  await page.locator(`[data-reopen-tab="${TAB_A}"] .wb-closed-tab-badge`).waitFor();
+  await page.keyboard.press('Escape');
+
+  // Reopen Shell A, then create a split pane and open two tabs inside the second pane
+  await page.keyboard.press('Control+Shift+T');
+  await page.getByRole('tab', { name: /Shell A/ }).waitFor();
+  await page.getByRole('button', { name: 'Pane actions' }).first().click();
+  await page.getByRole('menuitem', { name: /Split vertically/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.wb-split-pane').length === 2);
+  // Create New Shell 12 and 13 inside focused Pane 2, then switch focus back to Pane 1
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 12/ }).waitFor();
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /New Shell 13/ }).waitFor();
+  await page.locator('.wb-split-pane').first().locator('[role="tab"]').first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.wb-pane-header')[0]?.classList.contains('is-focused'));
+
+  // 7. Middle-click inactive tab (New Shell 12) and selected tab (New Shell 13) in INACTIVE Pane 2 without stealing focus
+  const pane2Tab12 = page.locator('.wb-split-pane').nth(1).getByRole('tab', { name: /New Shell 12/ });
+  await pane2Tab12.click({ button: 'middle' });
+  await pane2Tab12.waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('.wb-pane-header')[0]?.classList.contains('is-focused')),
+    true,
+    'middle-clicking tab in inactive split pane must not steal pane focus',
+  );
+  const pane2Tab13 = page.locator('.wb-split-pane').nth(1).getByRole('tab', { name: /New Shell 13/ });
+  await pane2Tab13.waitFor();
+  await pane2Tab13.click({ button: 'middle' });
+  await pane2Tab13.waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('.wb-pane-header')[0]?.classList.contains('is-focused')),
+    true,
+    'middle-clicking selected tab in inactive split pane must still preserve Pane 1 focus',
+  );
+
+  // 8. Do NOT interfere with middle-click inside inline rename <input> OR inside terminal body
+  await page.waitForTimeout(50);
+  const firstTab = page.locator('.wb-split-pane').first().getByRole('tab', { name: /Shell A/ });
+  await firstTab.focus();
+  await firstTab.press('F2');
+  const renameInput = page.locator('.wb-tab-name-input');
+  await renameInput.waitFor();
+  await page.evaluate(() => { window.middleDownEvents = []; window.middleAuxEvents = []; window.sent = []; });
+  await renameInput.click({ button: 'middle' });
+  await page.waitForTimeout(50);
+  await renameInput.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.sent.some((m) => m.action === 'close')), false, 'middle-click in rename input must not close tab');
+  assert.equal(await page.evaluate(() => window.middleDownEvents[0]?.event.defaultPrevented), false, 'middle-click in rename input must preserve default paste behavior');
+  assert.equal(await page.evaluate(() => window.middleAuxEvents[0]?.event.defaultPrevented), false, 'auxclick in rename input must preserve default behavior');
+  await page.keyboard.press('Escape');
+  await renameInput.waitFor({ state: 'detached' });
+
+  await page.evaluate(() => { window.middleDownEvents = []; window.middleAuxEvents = []; window.sent = []; });
+  await page.locator('.wb-split-pane').first().locator('.wb-pane-body').click({ button: 'middle' });
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => window.sent.some((m) => m.action === 'close')), false, 'middle-click in pane body must not close tab');
+  assert.equal(await page.evaluate(() => window.middleDownEvents[0]?.inTab), false, 'middle-click inside pane body must not target tab header');
+  assert.equal(await page.evaluate(() => window.middleAuxEvents[0]?.event.defaultPrevented), false, 'auxclick inside pane body must not be prevented by tab header');
 
   assert.deepEqual(errors, []);
 });

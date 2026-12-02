@@ -312,6 +312,29 @@ export function PaneHeader({
               key={tab.id}
               className={tabClassName}
               data-tab-id={tab.id}
+              onPointerDown={(e) => {
+                if (e.button === 1 && !(e.target as Element).closest('input')) {
+                  e.stopPropagation();
+                }
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1 && !(e.target as Element).closest('input')) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button !== 1) return;
+                if ((e.target as Element).closest('input')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (!online || busy) return;
+                if (renamingTabId === tab.id) {
+                  setRenamingTabId(null);
+                  setRenameWidth(null);
+                }
+                onCloseTab(tab);
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
