@@ -262,3 +262,89 @@ test('incremental replay sets restoring guard and aborts dangling OSC before liv
     term.dispose();
   }
 });
+
+test('OSC 52 provenance blocks live->replay->live and replay->live splits while preserving live splits and subsequent OSC 52', async () => {
+  const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+  let isRestoring = false;
+  const oscCalls = [];
+  term.parser.registerOscHandler(52, (data) => {
+    oscCalls.push({ data, restoring: isRestoring });
+    return true;
+  });
+  const lane = new TerminalOutput(term, (active) => { isRestoring = active; });
+  try {
+    // 1. Live-only complete & fragmented OSC 52 (both payload split and ESC+] introducer split)
+    lane.output('\x1b]52;c;TElWRTE=\x07', 16);
+    lane.output('\x1b]52;c;TElW', 28);
+    lane.output('RTI=\x07', 33);
+    lane.output('\x1b', 34);
+    lane.output(']52;c;TElWRTM=\x07', 49);
+
+    // 2. Complete incremental replay OSC 52 must only fire under restoring=true guard
+    lane.replay({
+      type: 'terminal.replay',
+      terminalId: 'a',
+      reset: false,
+      truncated: false,
+      data: 'REPLAY1\x1b]52;c;UkVQTEFZMQ==\x07',
+      endOffset: 76,
+    });
+
+    // 3. Replay leaves ESC pending, live completes "]52;..." -> aborted before live output can finish it
+    lane.replay({
+      type: 'terminal.replay',
+      terminalId: 'a',
+      reset: false,
+      truncated: false,
+      data: 'REPLAY2\x1b',
+      endOffset: 84,
+    });
+    lane.output(']52;c;UkVQTEFZMg==\x07AFTER-ESC-SPLIT\r\n', 119);
+
+    // 4. Live opens OSC 52, incremental replay injects into it, live closes it -> tainted & aborted
+    lane.output('\x1b]52;c;TElW', 130);
+    lane.replay({
+      type: 'terminal.replay',
+      terminalId: 'a',
+      reset: false,
+      truncated: false,
+      data: 'SU5KRUNU',
+      endOffset: 138,
+    });
+    lane.output('TElWRQ==\x07AFTER-LRL-PAYLOAD\r\n', 166);
+
+    // 5. Live leaves ESC, replay appends "]52;c;...", live closes it -> tainted & aborted
+    lane.output('\x1b', 167);
+    lane.replay({
+      type: 'terminal.replay',
+      terminalId: 'a',
+      reset: false,
+      truncated: false,
+      data: ']52;c;SU5KRUNUMg==',
+      endOffset: 185,
+    });
+    lane.output('\x07AFTER-LRL-INTRO\r\n', 202);
+
+    // 6. Fresh live OSC 52 & normal VT output work immediately afterward
+    lane.output('\x1b]52;c;QUZURVI=\x07\x1b[32mAFTER-GREEN\x1b[0m\r\n', 240);
+
+    await until(() => text(term).includes('AFTER-GREEN'));
+
+    const allowedLiveCalls = oscCalls.filter((c) => !c.restoring).map((c) => c.data);
+    assert.deepEqual(
+      allowedLiveCalls,
+      ['c;TElWRTE=', 'c;TElWRTI=', 'c;TElWRTM=', 'c;QUZURVI='],
+      'only pure live OSC 52 sequences execute outside restoring guard',
+    );
+    const rendered = text(term);
+    assert.equal(rendered.includes('AFTER-ESC-SPLIT'), true);
+    assert.equal(rendered.includes('AFTER-LRL-PAYLOAD'), true);
+    assert.equal(rendered.includes('AFTER-LRL-INTRO'), true);
+    assert.equal(rendered.includes('AFTER-GREEN'), true);
+    assert.equal(rendered.includes('SU5KRUNU'), false);
+    assert.equal(oscCalls.some((c) => c.data.includes('UkVQTEFZMg==')), false);
+  } finally {
+    lane.dispose();
+    term.dispose();
+  }
+});

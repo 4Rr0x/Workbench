@@ -9,38 +9,78 @@ function decodeUtf8Safe(bytes: Uint8Array): string {
   }
 }
 
-/** Track whether a replay stream leaves an OSC or dangling ESC open at its boundary. */
-function scanReplayOscBoundary(
+interface OscBoundaryState {
+  openOsc: boolean;
+  oscReplayTainted: boolean;
+  pendingEsc: boolean;
+  escReplayTainted: boolean;
+}
+
+const CLEAN_OSC_BOUNDARY: OscBoundaryState = {
+  openOsc: false,
+  oscReplayTainted: false,
+  pendingEsc: false,
+  escReplayTainted: false,
+};
+
+/**
+ * Track whether the terminal stream leaves an OSC sequence or ESC introducer open
+ * at a chunk boundary, and whether any bytes in that sequence came from replay.
+ */
+function advanceOscBoundary(
   data: string,
-  state: { openOsc: boolean; pendingEsc: boolean },
-): { openOsc: boolean; pendingEsc: boolean } {
-  let { openOsc, pendingEsc } = state;
+  state: OscBoundaryState,
+  isReplay: boolean,
+): OscBoundaryState {
+  let { openOsc, oscReplayTainted, pendingEsc, escReplayTainted } = state;
+  if (isReplay && data.length > 0 && openOsc) {
+    oscReplayTainted = true;
+  }
   for (let i = 0; i < data.length; i += 1) {
     const ch = data[i]!;
-    if (pendingEsc) {
+    if (ch === '\x18' || ch === '\x1a') {
+      openOsc = false;
+      oscReplayTainted = false;
       pendingEsc = false;
+      escReplayTainted = false;
+      continue;
+    }
+    if (pendingEsc) {
+      const escWasTainted = escReplayTainted;
+      pendingEsc = false;
+      escReplayTainted = false;
       if (ch === ']') {
         openOsc = true;
+        if (isReplay || escWasTainted) oscReplayTainted = true;
         continue;
       }
       if (ch === '\\') {
         openOsc = false;
+        oscReplayTainted = false;
         continue;
       }
       if (ch === '\x1b') {
         pendingEsc = true;
+        escReplayTainted = isReplay;
+        if (openOsc && isReplay) oscReplayTainted = true;
         continue;
       }
     }
     if (ch === '\x1b') {
       pendingEsc = true;
+      escReplayTainted = isReplay;
+      if (openOsc && isReplay) oscReplayTainted = true;
     } else if (ch === '\x9d') {
       openOsc = true;
-    } else if (ch === '\x07' || ch === '\x9c' || ch === '\x18' || ch === '\x1a') {
+      if (isReplay) oscReplayTainted = true;
+    } else if (ch === '\x07' || ch === '\x9c') {
       openOsc = false;
+      oscReplayTainted = false;
+    } else if (openOsc && isReplay) {
+      oscReplayTainted = true;
     }
   }
-  return { openOsc, pendingEsc };
+  return { openOsc, oscReplayTainted, pendingEsc, escReplayTainted };
 }
 
 /** One ordered render lane per xterm. reset() is synchronous; write() is not. */
@@ -48,7 +88,7 @@ export class TerminalOutput {
   private readonly queue: { data: string; replay?: ServerTerminalReplayMessage; isReplay?: boolean }[] = [];
   private writing = false;
   private disposed = false;
-  private replayOscBoundary = { openOsc: false, pendingEsc: false };
+  private oscBoundary: OscBoundaryState = { ...CLEAN_OSC_BOUNDARY };
   offset: number | undefined;
 
   constructor(private readonly terminal: Terminal,
@@ -105,19 +145,22 @@ export class TerminalOutput {
         this.restoring(true);
         this.terminal.write(item.data, () => {
           if (this.disposed) return;
-          this.replayOscBoundary = scanReplayOscBoundary(item.data, this.replayOscBoundary);
+          this.oscBoundary = advanceOscBoundary(item.data, this.oscBoundary, true);
           this.restoring(false);
           finish();
         });
         return;
       }
-      // Cancel any OSC sequence (or dangling ESC that would start ']') left open at a replay boundary
-      // so live output cannot complete a replay-originated OSC 52 clipboard write.
+      // Cancel any replay-tainted OSC (opened by replay, extended by replay, or with a split ESC ] introducer)
+      // so live output can never finish an OSC sequence containing replay-originated bytes.
       let data = item.data;
-      if (this.replayOscBoundary.openOsc || (this.replayOscBoundary.pendingEsc && data.startsWith(']'))) {
+      if (
+        (this.oscBoundary.openOsc && this.oscBoundary.oscReplayTainted) ||
+        (this.oscBoundary.pendingEsc && this.oscBoundary.escReplayTainted && data.startsWith(']'))
+      ) {
         data = `\x18${data}`;
       }
-      this.replayOscBoundary = { openOsc: false, pendingEsc: false };
+      this.oscBoundary = advanceOscBoundary(data, this.oscBoundary, false);
       this.terminal.write(data, finish);
       return;
     }
@@ -130,7 +173,7 @@ export class TerminalOutput {
       const { cols, rows } = this.terminal;
       const replay = item.replay!;
       const preserveScrollback = Boolean(replay.truncated) && this.terminal.buffer.normal.baseY > 0;
-      this.replayOscBoundary = { openOsc: false, pendingEsc: false };
+      this.oscBoundary = { ...CLEAN_OSC_BOUNDARY };
       this.restoring(true);
       if (preserveScrollback) {
         // Soft-reset modes/parser and exit alternate screen without wiping 42k-line scrollback.
@@ -141,7 +184,7 @@ export class TerminalOutput {
       if (replay.cols && replay.rows) this.terminal.resize(replay.cols, replay.rows);
       this.terminal.write(item.data, () => {
         if (this.disposed) return;
-        this.replayOscBoundary = scanReplayOscBoundary(item.data, { openOsc: false, pendingEsc: false });
+        this.oscBoundary = advanceOscBoundary(item.data, CLEAN_OSC_BOUNDARY, true);
         if (this.terminal.cols !== cols || this.terminal.rows !== rows) this.terminal.resize(cols, rows);
         this.restoring(false);
         finish();
