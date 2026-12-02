@@ -230,3 +230,35 @@ test('remount applies the checkpoint and in-flight frames exactly once in offset
     assert.equal(term.buffer.active.type, 'alternate', 'the checkpoint restored the alternate screen');
   } finally { lane.dispose(); term.dispose(); }
 });
+
+test('incremental replay sets restoring guard and aborts dangling OSC before live output', async () => {
+  const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+  const restoringTransitions = [];
+  const oscCalls = [];
+  term.parser.registerOscHandler(52, (data) => {
+    oscCalls.push({ data, restoring: [...restoringTransitions].pop() ?? false });
+    return true;
+  });
+  const lane = new TerminalOutput(term, (active) => restoringTransitions.push(active));
+  try {
+    // Incremental replay (reset: false) that leaves an OSC 52 sequence unterminated at end of chunk
+    lane.replay({
+      type: 'terminal.replay',
+      terminalId: 'a',
+      reset: false,
+      truncated: false,
+      data: 'HEADER\r\n\x1b]52;c;c3RhbGU=',
+      endOffset: 24,
+    });
+    // Live chunk tries to finish the dangling OSC with BEL, then prints normal text
+    lane.output('\x07AFTER-LIVE\r\n', 36);
+    await until(() => text(term).includes('AFTER-LIVE'));
+
+    assert.equal(restoringTransitions[0], true, 'incremental replay activates restoring guard');
+    assert.equal(restoringTransitions[restoringTransitions.length - 1], false, 'restoring guard clears after replay');
+    assert.deepEqual(oscCalls, [], 'dangling replay OSC aborted before live output can terminate it');
+  } finally {
+    lane.dispose();
+    term.dispose();
+  }
+});

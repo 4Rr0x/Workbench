@@ -2,7 +2,9 @@ import type { ConsoleShellId } from '@anvilary/workbench-shared';
 import { useState } from 'react';
 import {
   setTerminalCtrlAPassthrough,
+  setTerminalTabShortcutPassthrough,
   terminalCtrlAPassthrough,
+  terminalTabShortcutPassthrough,
 } from '../../terminals/terminal-shortcut-preference.js';
 import { t } from '../../../i18n/index.js';
 import type { AppSettingsApi } from '../useAppSettings.js';
@@ -30,6 +32,7 @@ export function TerminalSettingsSection({
   onSelectShell,
 }: TerminalSettingsSectionProps): JSX.Element {
   const [passthrough, setPassthrough] = useState(terminalCtrlAPassthrough);
+  const [tabShortcutPassthrough, setTabShortcutPassthrough] = useState(terminalTabShortcutPassthrough);
   return (
     <div className="wb-settings-groups">
       <CollapsibleSubsection
@@ -52,6 +55,28 @@ export function TerminalSettingsSection({
             </label>
           ))}
         </div>
+      </CollapsibleSubsection>
+      <CollapsibleSubsection
+        id="setting-card-terminal-tab-shortcuts"
+        title={t('settings.terminal.tabShortcuts')}
+        highlighted={highlightedCardId === 'setting-card-terminal-tab-shortcuts'}
+        forceExpanded={highlightedCardId === 'setting-card-terminal-tab-shortcuts'}
+        expandSignal={expandSignal}
+      >
+        <div className="wb-settings-choices" role="radiogroup" aria-label={t('settings.terminal.tabShortcuts')}>
+          {[false, true].map(send => (
+            <label key={String(send)} className="wb-settings-choice">
+              <input type="radio" name="terminal-tab-shortcuts" checked={tabShortcutPassthrough === send} onChange={() => {
+                setTerminalTabShortcutPassthrough(send);
+                setTabShortcutPassthrough(send);
+              }} />
+              <span className="wb-settings-choice-label">
+                {t(send ? 'settings.terminal.tabShortcutsSend' : 'settings.terminal.tabShortcutsApp')}
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="wb-settings-hint">{t('settings.terminal.tabShortcutsHint')}</p>
       </CollapsibleSubsection>
       <CollapsibleSubsection
         id="setting-card-console"

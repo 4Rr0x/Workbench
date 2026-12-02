@@ -36,7 +36,7 @@ The builder reads only reviewed executable and helper artifacts and refuses to o
 - AGY capacity is checked conservatively against same-user processes before each resume and is deferred with a visible explanation when exceeded. This is not a lock shared with external launchers.
 - Managed Codex discovery refuses ambiguous same-home, same-directory attribution instead of guessing.
 
-Intentional Stop persists `stoppedByUser` before closing the runtime. Close waits up to five seconds for a confirmed exit before marking the tab closed. Closed tabs never auto-recover.
+Intentional Stop and explicit tab termination (`action: 'terminate'`) persist `stoppedByUser` before closing the runtime and wait up to five seconds for a confirmed exit. Ordinary UI tab closure (`action: 'close'`) detaches the tab into the bounded recently closed history (up to 20 entries per workspace) while keeping any live PTY running and discoverable until explicitly terminated. Closed and explicitly terminated tabs never auto-recover on startup, and explicitly terminated tabs cannot be reopened.
 
 ## Keyring and helper lifetime
 

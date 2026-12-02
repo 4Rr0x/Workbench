@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { DEFAULT_CLOSED_TAB_HISTORY_LIMIT, reconcileLayout, type AgencyServerMessage, type CliProfileId, type TerminalDescriptor, type TerminalId } from '@anvilary/workbench-shared';
+import { DEFAULT_CLOSED_TAB_HISTORY_LIMIT, reconcileLayout, type AgencyRuntimeSession, type AgencyServerMessage, type CliProfileId, type RuntimeSessionId, type TerminalDescriptor, type TerminalId, type WorkspaceId } from '@anvilary/workbench-shared';
 import { AgentRegistry } from '../../../src/agents/registry.js';
 import { BrowserTabAdapter } from '../../../src/features/browser/browser-tab-adapter.js';
 import { BrowserTabStore, compactClosedWebTabs } from '../../../src/features/browser/browser-tab-store.js';
@@ -749,4 +749,218 @@ test('reopened agent, shell, and web tabs reactivate TabActivityManager tracking
   await until(() => activityManager.getTabState(workspace.id, shell.tab!.id) === 'working');
   fake.registry.emitOutput(shell.terminalId!, ShellSequences.commandExit(0) + ShellSequences.promptStart);
   await until(() => activityManager.getTabState(workspace.id, shell.tab!.id) === 'idle');
+});
+
+test('explicit terminate blocks subsequent reopenTab and racing reopen, while evicted live detached session remains reopenable', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-reversible-term-gate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const workspaceStore = new AgencyWorkspaceStore(path.join(root, 'workspaces.json'));
+  await workspaceStore.load();
+  const project = await workspaceStore.createProject('TermGate');
+  const workspace = await workspaceStore.createWorkspace(project.id, 'Main', root);
+  const lock = new WorkspaceMutex();
+  const fake = makeFakeTerminals();
+
+  let releaseClose!: () => void;
+  fake.registry.close = (id: TerminalId) => {
+    const row = fake.descriptors.get(id);
+    if (!row) return false;
+    fake.descriptors.delete(id);
+    row.alive = false;
+    row.exitCode = 0;
+    releaseClose = () => fake.registry.emit('exit', id, 0, null);
+    return true;
+  };
+
+  const sessionFile = path.join(root, 'agency-sessions.json');
+  const runtime = new AgencySessionRuntime({
+    registry: fake.registry as unknown as ConstructorParameters<typeof AgencySessionRuntime>[0]['registry'],
+    store: new SplitAgencySessionStore(sessionFile),
+    profiles: { resolveLaunch: async () => { throw new Error('unused'); } },
+    workspaces: {
+      protectedDirectories: () => [],
+      withSessionReservation: (id, work) => lock.runExclusive(id, () => work(workspaceStore.getWorkspace(id))),
+    },
+  });
+  await runtime.initialize();
+  t.after(() => runtime.dispose());
+  const browser = new BrowserTabAdapter({ store: new BrowserTabStore(path.join(root, 'web.json')), workspaceStore });
+  await browser.restore();
+  const coordinator = new AgencyTabCoordinator(runtime, browser, workspaceStore, () => {});
+
+  const target = await coordinator.createNative({ type: 'agency.session.create', requestId: 'tg-1', workspaceId: workspace.id, kind: 'terminal', cols: 80, rows: 24 });
+  await coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'tg-close', workspaceId: workspace.id, tabId: target.tab!.id, action: 'close' });
+
+  // Concurrent reopen({ tabId }) during pending terminate awaits termination and then fails cleanly with not-found
+  const termPromise = coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'tg-term', workspaceId: workspace.id, tabId: target.tab!.id, action: 'terminate' });
+  await new Promise((r) => setTimeout(r, 20));
+  const raceReopen = assert.rejects(
+    () => coordinator.reopenTab({ type: 'agency.tab.reopen', requestId: 'tg-reopen-race', workspaceId: workspace.id, tabId: target.tab!.id }),
+    (err: { code?: string }) => err?.code === 'not-found',
+  );
+
+  releaseClose();
+  await Promise.all([termPromise, raceReopen]);
+  assert.equal(runtime.get(target.id)?.stoppedByUser, true);
+  assert.ok(runtime.get(target.id)?.tab?.closedAt);
+
+  // Subsequent explicit reopen({ tabId }) after termination completes must still reject with not-found
+  await assert.rejects(
+    () => coordinator.reopenTab({ type: 'agency.tab.reopen', requestId: 'tg-reopen-after', workspaceId: workspace.id, tabId: target.tab!.id }),
+    (err: { code?: string }) => err?.code === 'not-found',
+  );
+
+  // Terminating an already-exited natural session must also set stoppedByUser so it cannot reopen via tabId
+  const natural = await coordinator.createNative({ type: 'agency.session.create', requestId: 'tg-nat', workspaceId: workspace.id, kind: 'terminal', cols: 80, rows: 24 });
+  fake.registry.exit(natural.terminalId!, 0);
+  await until(() => runtime.get(natural.id)?.lifecycle === 'exited');
+  await coordinator.nativeAction({ type: 'agency.tab.action', requestId: 'tg-nat-term', workspaceId: workspace.id, tabId: natural.tab!.id, action: 'terminate' });
+  assert.equal(runtime.get(natural.id)?.stoppedByUser, true);
+  await assert.rejects(
+    () => coordinator.reopenTab({ type: 'agency.tab.reopen', requestId: 'tg-nat-reopen', workspaceId: workspace.id, tabId: natural.tab!.id }),
+    (err: { code?: string }) => err?.code === 'not-found',
+  );
+
+  // Evicted live detached session (closedSeq === null after eviction, still running) remains reopenable by tabId
+  const bulk: typeof target[] = [];
+  for (let i = 0; i < DEFAULT_CLOSED_TAB_HISTORY_LIMIT + 2; i += 1) {
+    const row = await coordinator.createNative({ type: 'agency.session.create', requestId: `ev-${i}`, workspaceId: workspace.id, kind: 'terminal', cols: 80, rows: 24 });
+    bulk.push(row);
+  }
+  for (const row of bulk) {
+    await coordinator.nativeAction({ type: 'agency.tab.action', requestId: `ev-c-${row.id}`, workspaceId: workspace.id, tabId: row.tab!.id, action: 'close' });
+  }
+  const evictedLive = bulk[0]!;
+  assert.equal(coordinator.listClosedHistory(workspace.id).some((h) => h.tabId === evictedLive.tab!.id), false);
+  const reopenedEvicted = await coordinator.reopenTab({ type: 'agency.tab.reopen', requestId: 'ev-reopen', workspaceId: workspace.id, tabId: evictedLive.tab!.id });
+  assert.equal(reopenedEvicted.tabId, evictedLive.tab!.id);
+  assert.equal(runtime.get(evictedLive.id)?.tab?.closedAt, null);
+});
+
+test('SplitAgencySessionStore preserves history-to-live row if live store write fails, and resumeTab+reopen selects new sessionId and serializes activity', async (t) => {
+  const { mkdir, rm: rmFile } = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-reversible-splitstore-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const sessionFile = path.join(root, 'agency-sessions.json');
+  const store = new SplitAgencySessionStore(sessionFile);
+  const now = new Date().toISOString();
+  const exitedClosedRow: AgencyRuntimeSession = {
+    id: randomUUID() as RuntimeSessionId,
+    workspaceId: randomUUID() as WorkspaceId,
+    kind: 'terminal',
+    profileId: null,
+    terminalId: null,
+    lifecycle: 'exited',
+    activity: 'offline',
+    exitCode: 0,
+    nativeSessionId: null,
+    selectedModel: null,
+    selectedEffort: null,
+    stoppedByUser: false,
+    createdAt: now,
+    updatedAt: now,
+    startedAt: now,
+    stoppedAt: now,
+    tab: { id: randomUUID(), order: 0, selected: false, current: true, closedAt: now, closedSeq: 1, name: 'Old Shell', terminalNumber: 1 },
+  };
+  await store.save([exitedClosedRow]);
+  // Load through a fresh SplitAgencySessionStore so loadedHistory tracks exitedClosedRow
+  const storeForReopen = new SplitAgencySessionStore(sessionFile);
+  const loadedBefore = await storeForReopen.load();
+  assert.equal(loadedBefore.length, 1);
+
+  // Move row back to live while making live store file un-writable (replace with directory)
+  const reopenedCopy: AgencyRuntimeSession = {
+    ...exitedClosedRow,
+    updatedAt: new Date(Date.now() + 10).toISOString(),
+    tab: { ...exitedClosedRow.tab!, closedAt: null, selected: true, closedSeq: null },
+  };
+  await rmFile(sessionFile, { force: true });
+  await mkdir(sessionFile);
+  await assert.rejects(() => storeForReopen.save([reopenedCopy]));
+  await rmFile(sessionFile, { recursive: true, force: true });
+
+  // Reloading from disk MUST still contain the exitedClosedRow from history store (never lost!)
+  const reloaded = await new SplitAgencySessionStore(sessionFile).load();
+  assert.equal(reloaded.length, 1);
+  assert.equal(reloaded[0]!.id, exitedClosedRow.id);
+  assert.ok(reloaded[0]!.tab?.closedAt);
+
+  // Resume + Close + Reopen via handleSessionMessage must select the new sessionId and keep shell tracking accurate
+  const workspaceStore = new AgencyWorkspaceStore(path.join(root, 'workspaces.json'));
+  await workspaceStore.load();
+  const project = await workspaceStore.createProject('ResumeProj');
+  const workspace = await workspaceStore.createWorkspace(project.id, 'Main', root);
+  const lock = new WorkspaceMutex();
+  const fake = makeFakeTerminals();
+  const runtime = new AgencySessionRuntime({
+    registry: fake.registry as unknown as ConstructorParameters<typeof AgencySessionRuntime>[0]['registry'],
+    store: new SplitAgencySessionStore(path.join(root, 'rt-sessions.json')),
+    profiles: { resolveLaunch: async () => { throw new Error('unused'); } },
+    workspaces: {
+      protectedDirectories: () => [],
+      withSessionReservation: (id, work) => lock.runExclusive(id, () => work(workspaceStore.getWorkspace(id))),
+    },
+  });
+  await runtime.initialize();
+  t.after(() => runtime.dispose());
+  const browser = new BrowserTabAdapter({ store: new BrowserTabStore(path.join(root, 'web.json')), workspaceStore });
+  await browser.restore();
+  const coordinator = new AgencyTabCoordinator(runtime, browser, workspaceStore, () => {});
+  const notificationStore = new AgencyNotificationStore(path.join(root, 'notifications.json'));
+  await notificationStore.initialize();
+  const activityManager = new TabActivityManager({ notificationStore, storageDir: root });
+  await activityManager.initialize();
+  t.after(() => activityManager.dispose());
+
+  const unwire = wireSessionEvents({
+    services: {
+      registry: fake.registry as unknown as Parameters<typeof wireSessionEvents>[0]['services']['registry'],
+      agencyRuntime: runtime,
+      agencyWorkspaceStore: workspaceStore,
+      agencyActivityManager: activityManager,
+      agencyNotificationStore: notificationStore,
+      tabCoordinator: coordinator,
+      tabReady: Promise.resolve(),
+    },
+    hub: { broadcast: () => {} },
+    history: { refreshHistoryBindings: () => {} },
+  });
+  t.after(() => unwire());
+
+  const ctx = {
+    agencyActivityManager: activityManager,
+    agencyRuntime: runtime,
+    send: () => {},
+    socket: {} as Parameters<typeof handleSessionMessage>[1]['socket'],
+    tabCoordinator: coordinator,
+  } as unknown as Parameters<typeof handleSessionMessage>[1];
+
+  const initial = await coordinator.createNative({ type: 'agency.session.create', requestId: 'rs-1', workspaceId: workspace.id, kind: 'terminal', cols: 80, rows: 24 });
+  fake.registry.exit(initial.terminalId!, 0);
+  await until(() => runtime.get(initial.id)?.lifecycle === 'exited');
+
+  const resumed = await runtime.resumeTab(workspace.id, initial.tab!.id);
+  assert.notEqual(resumed.id, initial.id);
+  assert.equal(resumed.tab?.id, initial.tab!.id);
+
+  await handleSessionMessage({ type: 'agency.tab.action', requestId: 'rs-close', workspaceId: workspace.id, tabId: initial.tab!.id, action: 'close' }, ctx);
+  await until(() => activityManager.getRecord(workspace.id, initial.tab!.id)?.closed === true);
+
+  await handleSessionMessage({ type: 'agency.tab.reopen', requestId: 'rs-reopen', workspaceId: workspace.id, tabId: initial.tab!.id }, ctx);
+  await until(() => activityManager.getRecord(workspace.id, initial.tab!.id)?.closed === false);
+
+  // Record must reference the NEW resumed sessionId, not initial.id, and OSC 133 must work
+  assert.equal(activityManager.getRecord(workspace.id, initial.tab!.id)?.sessionId, resumed.id);
+  fake.registry.emitOutput(resumed.terminalId!, ShellSequences.commandStart);
+  await until(() => activityManager.getTabState(workspace.id, initial.tab!.id) === 'working');
+
+  // Rapid reopen followed immediately by close must settle with closed=true and ignore late OSC 133
+  await handleSessionMessage({ type: 'agency.tab.action', requestId: 'rs-c2', workspaceId: workspace.id, tabId: initial.tab!.id, action: 'close' }, ctx);
+  await until(() => activityManager.getRecord(workspace.id, initial.tab!.id)?.closed === true);
+  fake.registry.emitOutput(resumed.terminalId!, ShellSequences.commandExit(0) + ShellSequences.promptStart);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(activityManager.getRecord(workspace.id, initial.tab!.id)?.closed, true);
 });

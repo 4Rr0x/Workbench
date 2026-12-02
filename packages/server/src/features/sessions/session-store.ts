@@ -199,6 +199,7 @@ export class SplitAgencySessionStore implements AgencySessionPersistence {
   private readonly history: AgencySessionStore;
   private queue: Promise<void> = Promise.resolve();
   private savedHistory: readonly AgencyRuntimeSession[] | null = null;
+  private loadedHistory: readonly AgencyRuntimeSession[] = [];
 
   constructor(readonly file: string, readonly historyFile: string = file.replace(/\.json$/, '') + '-history.json') {
     this.live = new AgencySessionStore(file);
@@ -219,6 +220,7 @@ export class SplitAgencySessionStore implements AgencySessionPersistence {
     const order = [...live.map(row => row.id), ...history.map(row => row.id)];
     const merged = [...new Set(order)].map(id => byId.get(id)!);
     this.savedHistory = null;   // the first save rewrites both files in the split layout
+    this.loadedHistory = history;
     return merged;
   }
 
@@ -227,13 +229,38 @@ export class SplitAgencySessionStore implements AgencySessionPersistence {
     const historyRows = sessions.filter(row => !isLiveSession(row));
     const perform = async (): Promise<void> => {
       const previous = this.savedHistory;
+      const priorHistory = previous ?? this.loadedHistory;
+      const liveIds = new Set(liveRows.map(row => row.id));
+      // Keep any session moving from history -> live durable in history until live.save commits,
+      // so a failed live write or crash cannot drop the reopened session from both files.
+      const movingToLive = priorHistory.filter(row => liveIds.has(row.id));
+      if (movingToLive.length > 0) {
+        const stagingHistory = [...historyRows, ...movingToLive];
+        const stagingChanged =
+          previous === null ||
+          previous.length !== stagingHistory.length ||
+          stagingHistory.some((row, i) => row !== previous[i]);
+        if (stagingChanged) {
+          await this.history.save(stagingHistory);
+          this.savedHistory = stagingHistory;
+          this.loadedHistory = [];
+        }
+        await this.live.save(liveRows);
+        await this.history.save(historyRows);
+        this.savedHistory = historyRows;
+        this.loadedHistory = [];
+        return;
+      }
+
       // Rows are immutable snapshots: identity comparison detects any change without serializing history.
       const changed = previous === null || previous.length !== historyRows.length || historyRows.some((row, i) => row !== previous[i]);
       if (changed) {
         await this.history.save(historyRows);
         this.savedHistory = historyRows;
+        this.loadedHistory = [];
       }
       await this.live.save(liveRows);
+      this.loadedHistory = [];
     };
     const next = this.queue.then(perform);
     this.queue = next.catch(() => { this.savedHistory = null; });

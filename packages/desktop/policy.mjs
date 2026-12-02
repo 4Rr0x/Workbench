@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { getBrowserRefreshAction as sharedGetBrowserRefreshAction } from '../../packages/shared/src/workspaces/tab-shortcuts.mjs';
 
 export const PARTITION = 'persist:workbench-chatgpt';
 export const GITHUB_PARTITION = 'persist:workbench-github';
@@ -130,22 +131,7 @@ export function getBrowserZoomAction(input) {
 }
 
 export function getBrowserRefreshAction(input) {
-  const hasAltGr = Array.isArray(input?.modifiers) && input.modifiers.some((m) => typeof m === 'string' && m.toLowerCase() === 'altgraph');
-  if (!input || input.type !== 'keyDown' || input.isAutoRepeat || input.alt || hasAltGr) return null;
-  const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
-  const code = typeof input.code === 'string' ? input.code : '';
-  const isF5 = key === 'f5' || code === 'F5';
-  const primaryMod = (input.control && !input.meta) || (process.platform === 'darwin' && input.meta && !input.control);
-  if (isF5 && !input.control && !input.meta && !input.shift) {
-    return 'reload';
-  }
-  if (isF5 && primaryMod && !input.shift) {
-    return 'reload-ignoring-cache';
-  }
-  if (key === 'r' && primaryMod) {
-    return input.shift ? 'reload-ignoring-cache' : 'reload';
-  }
-  return null;
+  return sharedGetBrowserRefreshAction(input, process.platform === 'darwin');
 }
 
 export function isSameSite(url1, url2) {

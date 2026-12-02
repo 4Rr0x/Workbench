@@ -15,6 +15,7 @@ export class TerminalClipboard {
   private allSelected = false;
   private disposed = false;
   private lifetime = 0;
+  private osc52Op = 0;
   private fitting = false;
   private pending: AbortController | null = null;
 
@@ -130,6 +131,7 @@ export class TerminalClipboard {
     this.pending?.abort();
     const revision = this.selectionRevision;
     const lifetime = this.lifetime;
+    this.osc52Op++;
     const ok = await writeClipboard(text, this.connection.isRemoteClient?.() ?? false);
     if (this.disposed || lifetime !== this.lifetime) return;
     if (ok && clear && revision === this.selectionRevision && text === this.terminal.getSelection()) {
@@ -138,9 +140,25 @@ export class TerminalClipboard {
     this.notify(ok ? notice : 'clipboardUnavailable', ok ? 'success' : 'error');
   }
 
+  async writeOsc52(text: string): Promise<void> {
+    if (this.disposed) return;
+    if (text.length > MAX_TERMINAL_CLIPBOARD_CHARACTERS) {
+      this.notify('clipboardTooLarge', 'error');
+      return;
+    }
+    if (text.length === 0) return;
+    this.pending?.abort();
+    const lifetime = this.lifetime;
+    const op = ++this.osc52Op;
+    const ok = await writeClipboard(text, this.connection.isRemoteClient?.() ?? false);
+    if (this.disposed || lifetime !== this.lifetime || op !== this.osc52Op) return;
+    this.notify(ok ? 'copied' : 'clipboardUnavailable', ok ? 'success' : 'error');
+  }
+
   async copyAll(clear = false): Promise<void> {
     if (this.disposed) return;
     this.pending?.abort();
+    this.osc52Op++;
     const operation = new AbortController();
     this.pending = operation;
     const { signal } = operation;

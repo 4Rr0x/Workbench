@@ -9,17 +9,52 @@ function decodeUtf8Safe(bytes: Uint8Array): string {
   }
 }
 
+/** Track whether a replay stream leaves an OSC or dangling ESC open at its boundary. */
+function scanReplayOscBoundary(
+  data: string,
+  state: { openOsc: boolean; pendingEsc: boolean },
+): { openOsc: boolean; pendingEsc: boolean } {
+  let { openOsc, pendingEsc } = state;
+  for (let i = 0; i < data.length; i += 1) {
+    const ch = data[i]!;
+    if (pendingEsc) {
+      pendingEsc = false;
+      if (ch === ']') {
+        openOsc = true;
+        continue;
+      }
+      if (ch === '\\') {
+        openOsc = false;
+        continue;
+      }
+      if (ch === '\x1b') {
+        pendingEsc = true;
+        continue;
+      }
+    }
+    if (ch === '\x1b') {
+      pendingEsc = true;
+    } else if (ch === '\x9d') {
+      openOsc = true;
+    } else if (ch === '\x07' || ch === '\x9c' || ch === '\x18' || ch === '\x1a') {
+      openOsc = false;
+    }
+  }
+  return { openOsc, pendingEsc };
+}
+
 /** One ordered render lane per xterm. reset() is synchronous; write() is not. */
 export class TerminalOutput {
-  private readonly queue: { data: string; replay?: ServerTerminalReplayMessage }[] = [];
+  private readonly queue: { data: string; replay?: ServerTerminalReplayMessage; isReplay?: boolean }[] = [];
   private writing = false;
   private disposed = false;
+  private replayOscBoundary = { openOsc: false, pendingEsc: false };
   offset: number | undefined;
 
   constructor(private readonly terminal: Terminal,
     private readonly restoring: (active: boolean) => void = () => {}) {}
 
-  output(data: string, offset?: number): void {
+  output(data: string, offset?: number, isReplay = false): void {
     if (this.disposed) return;
     if (offset !== undefined && this.offset !== undefined) {
       if (offset <= this.offset) return;
@@ -37,20 +72,20 @@ export class TerminalOutput {
       }
     }
     if (offset !== undefined) this.offset = offset;
-    this.enqueue({ data });
+    this.enqueue({ data, ...(isReplay ? { isReplay: true } : {}) });
   }
 
   replay(message: ServerTerminalReplayMessage): void {
     if (this.disposed) return;
     if (!(message.reset ?? true)) {
-      this.output(message.data, message.endOffset ?? message.offset);
+      this.output(message.data, message.endOffset ?? message.offset, true);
       return;
     }
     this.offset = message.endOffset ?? message.offset;
-    this.enqueue({ data: message.data, replay: message });
+    this.enqueue({ data: message.data, replay: message, isReplay: true });
   }
 
-  private enqueue(item: { data: string; replay?: ServerTerminalReplayMessage }): void {
+  private enqueue(item: { data: string; replay?: ServerTerminalReplayMessage; isReplay?: boolean }): void {
     this.queue.push(item);
     this.drain();
   }
@@ -66,7 +101,24 @@ export class TerminalOutput {
       this.drain();
     };
     if (!item.replay) {
-      this.terminal.write(item.data, finish);
+      if (item.isReplay) {
+        this.restoring(true);
+        this.terminal.write(item.data, () => {
+          if (this.disposed) return;
+          this.replayOscBoundary = scanReplayOscBoundary(item.data, this.replayOscBoundary);
+          this.restoring(false);
+          finish();
+        });
+        return;
+      }
+      // Cancel any OSC sequence (or dangling ESC that would start ']') left open at a replay boundary
+      // so live output cannot complete a replay-originated OSC 52 clipboard write.
+      let data = item.data;
+      if (this.replayOscBoundary.openOsc || (this.replayOscBoundary.pendingEsc && data.startsWith(']'))) {
+        data = `\x18${data}`;
+      }
+      this.replayOscBoundary = { openOsc: false, pendingEsc: false };
+      this.terminal.write(data, finish);
       return;
     }
     // Wait for prior xterm writes before changing its parser/buffers. Subsequent
@@ -78,6 +130,7 @@ export class TerminalOutput {
       const { cols, rows } = this.terminal;
       const replay = item.replay!;
       const preserveScrollback = Boolean(replay.truncated) && this.terminal.buffer.normal.baseY > 0;
+      this.replayOscBoundary = { openOsc: false, pendingEsc: false };
       this.restoring(true);
       if (preserveScrollback) {
         // Soft-reset modes/parser and exit alternate screen without wiping 42k-line scrollback.
@@ -88,6 +141,7 @@ export class TerminalOutput {
       if (replay.cols && replay.rows) this.terminal.resize(replay.cols, replay.rows);
       this.terminal.write(item.data, () => {
         if (this.disposed) return;
+        this.replayOscBoundary = scanReplayOscBoundary(item.data, { openOsc: false, pendingEsc: false });
         if (this.terminal.cols !== cols || this.terminal.rows !== rows) this.terminal.resize(cols, rows);
         this.restoring(false);
         finish();

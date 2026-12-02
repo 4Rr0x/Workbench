@@ -19,7 +19,9 @@ import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
 import { editorDraftStore } from './src/features/editor/editorDraftStore.ts';
+import { setTerminalTabShortcutPassthrough } from './src/features/terminals/terminal-shortcut-preference.ts';
 import { getPaneNodes, reconcileLayout, restoreReopenedTabLayout } from '@anvilary/workbench-shared';
+window.setTabShortcutPassthrough = setTerminalTabShortcutPassthrough;
 
 const opened = [];
 const origOpen = Terminal.prototype.open;
@@ -1065,6 +1067,37 @@ test('Middle-mouse tab closure: closes active/inactive terminal, browser, and ed
   assert.equal(await page.evaluate(() => window.sent.some((m) => m.action === 'close')), false, 'middle-click in pane body must not close tab');
   assert.equal(await page.evaluate(() => window.middleDownEvents[0]?.inTab), false, 'middle-click inside pane body must not target tab header');
   assert.equal(await page.evaluate(() => window.middleAuxEvents[0]?.event.defaultPrevented), false, 'auxclick inside pane body must not be prevented by tab header');
+
+  // 9. IME composition suppresses Ctrl+T / Ctrl+W, and terminalTabShortcutPassthrough lets Ctrl+T/W reach PTY while Ctrl+Shift+T still reopens
+  await page.locator('.wb-split-pane').first().locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  await page.evaluate(() => {
+    window.sent = [];
+    window.terminalInputs = [];
+    const target = document.activeElement || document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
+  });
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => window.sent.some((m) => m.type === 'agency.session.create' || (m.type === 'agency.tab.action' && m.action === 'close'))), false, 'IME composition must suppress global tab shortcuts');
+
+  // Enable terminal tab shortcut passthrough: Ctrl+T / Ctrl+W go to PTY instead of Workbench, while Ctrl+Shift+T still reopens
+  await page.evaluate(() => {
+    window.setTabShortcutPassthrough(true);
+    window.sent = [];
+    window.terminalInputs = [];
+  });
+  await page.locator('.wb-split-pane').first().locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+t');
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => window.sent.some((m) => m.type === 'agency.session.create')), false, 'Ctrl+T inside terminal must pass through when terminalTabShortcutPassthrough is enabled');
+  assert.equal(await page.evaluate(() => window.terminalInputs.some((m) => m.data === '\x14')), true, 'Ctrl+T must reach terminal PTY when passthrough is enabled');
+
+  await page.keyboard.press('Control+Shift+T');
+  await page.getByRole('tab', { name: /New Shell 13/ }).waitFor();
+
+  await page.evaluate(() => {
+    window.setTabShortcutPassthrough(false);
+  });
 
   assert.deepEqual(errors, []);
 });

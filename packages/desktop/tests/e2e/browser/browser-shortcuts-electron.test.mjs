@@ -471,7 +471,7 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
 
   // 5. Switch to Shell 1 terminal: Ctrl+R and F5 pass through (never reload browser or shell), OSC 52 writes to REAL OS clipboard!
   await page.getByRole('tab', { name: /^Shell 1/ }).click();
-  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
   const pageCountBeforeTermCtrlR = await countPage1();
   await page.keyboard.press('Control+r');
   await page.keyboard.press('F5');
@@ -502,7 +502,7 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
 
   // 6. Terminal focus: hold Ctrl+T and press W -> opens exactly 1 browser tab, 0 terminals, no PTY leak
   await page.getByRole('tab', { name: /New Shell 11/ }).click();
-  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
   const termsBeforeChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
   const websBeforeChord = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
   await page.keyboard.down('Control');

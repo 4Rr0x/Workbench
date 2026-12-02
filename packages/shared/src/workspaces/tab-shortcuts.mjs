@@ -20,6 +20,30 @@ export function matchesShortcutKey(key, code, expectedKey, expectedCode) {
   return !/^[\x00-\x7f]$/.test(key) && code === expectedCode;
 }
 
+export function getBrowserRefreshAction(input, isMac = false) {
+  const hasAltGr = Array.isArray(input?.modifiers)
+    ? input.modifiers.some((m) => typeof m === 'string' && m.toLowerCase() === 'altgraph')
+    : Boolean(input?.altGraph);
+  if (!input || input.type !== 'keyDown' || input.repeat || input.isAutoRepeat || input.alt || hasAltGr) return null;
+  const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
+  const code = typeof input.code === 'string' ? input.code : '';
+  const isF5 = key === 'f5' || code === 'F5';
+  const control = Boolean(input.control ?? input.ctrlKey);
+  const meta = Boolean(input.meta ?? input.metaKey);
+  const shift = Boolean(input.shift ?? input.shiftKey);
+  const primaryMod = (control && !meta) || (isMac && meta && !control);
+  if (isF5 && !control && !meta && !shift) {
+    return 'reload';
+  }
+  if (isF5 && primaryMod && !shift) {
+    return 'reload-ignoring-cache';
+  }
+  if (matchesShortcutKey(key, code, 'r', 'KeyR') && primaryMod) {
+    return shift ? 'reload-ignoring-cache' : 'reload';
+  }
+  return null;
+}
+
 export function createTabShortcutState({ isMac = false } = {}) {
   let tHeld = false;
   let tPendingTerminal = false;

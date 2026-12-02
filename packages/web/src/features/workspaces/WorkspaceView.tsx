@@ -8,7 +8,8 @@ import {
   assignCreatedTab, swapPanes, countLeaves, createDefaultLayout, findPaneNode, getPaneNodes, moveTabBetweenPanes,
   normalizeWebTabTitle, reconcileLayout, restoreReopenedTabLayout, splitPane, closePane, updatePaneNode, updateSplitRatio, webTabProviderFor, MAX_LEAVES,
 } from '@anvilary/workbench-shared';
-import { createTabShortcutState, hasBlockingShortcutOverlay, type TabShortcutAction } from '@anvilary/workbench-shared/tab-shortcuts';
+import { createTabShortcutState, hasBlockingShortcutOverlay, matchesShortcutKey, type TabShortcutAction } from '@anvilary/workbench-shared/tab-shortcuts';
+import { terminalTabShortcutPassthrough } from '../terminals/terminal-shortcut-preference.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import type { AppSettingsApi } from '../settings/useAppSettings.js';
 import { useBrowserSettings } from '../browser/useBrowserSettings.js';
@@ -951,8 +952,21 @@ export const WorkspaceView = memo(function WorkspaceView({
       altGraph: Boolean(event.getModifierState?.('AltGraph')),
       repeat: event.repeat,
     });
+    const shouldPassthroughTerminalTabShortcut = (event: KeyboardEvent) => {
+      if (event.shiftKey || !terminalTabShortcutPassthrough()) return false;
+      const targetEl = event.target instanceof Element
+        ? event.target
+        : (document.activeElement instanceof Element ? document.activeElement : null);
+      if (!targetEl?.closest('.xterm, .xterm-helper-textarea')) return false;
+      const key = event.key.toLowerCase();
+      return matchesShortcutKey(key, event.code, 't', 'KeyT') || matchesShortcutKey(key, event.code, 'w', 'KeyW');
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (hasBlockingShortcutOverlay()) {
+      if (event.isComposing || event.keyCode === 229) {
+        tabShortcuts.reset();
+        return;
+      }
+      if (hasBlockingShortcutOverlay() || shouldPassthroughTerminalTabShortcut(event)) {
         tabShortcuts.reset();
         return;
       }
@@ -963,7 +977,11 @@ export const WorkspaceView = memo(function WorkspaceView({
       dispatchTabShortcut(result.action);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (hasBlockingShortcutOverlay()) {
+      if (event.isComposing || event.keyCode === 229) {
+        tabShortcuts.reset();
+        return;
+      }
+      if (hasBlockingShortcutOverlay() || shouldPassthroughTerminalTabShortcut(event)) {
         tabShortcuts.reset();
         return;
       }

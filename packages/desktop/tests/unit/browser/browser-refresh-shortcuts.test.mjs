@@ -13,6 +13,8 @@ test('getBrowserRefreshAction classifies F5, Ctrl+R, Ctrl+F5, and Ctrl+Shift+R w
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'f5', code: 'F5' }), 'reload');
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'r', control: true }), 'reload');
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'R', control: true }), 'reload');
+  assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'к', code: 'KeyR', control: true }), 'reload');
+  assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'К', code: 'KeyR', control: true, shift: true }), 'reload-ignoring-cache');
 
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'F5', control: true }), 'reload-ignoring-cache');
   assert.equal(getBrowserRefreshAction({ type: 'keyDown', key: 'R', control: true, shift: true }), 'reload-ignoring-cache');

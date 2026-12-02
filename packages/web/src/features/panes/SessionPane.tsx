@@ -112,6 +112,7 @@ export function SessionPane({
               connection={connection}
               theme={typeof document !== 'undefined' && document.documentElement.dataset['terminalTheme'] === 'light' ? 'light' : 'dark'}
               active={active}
+              paneFocused={focusTerminal}
               autoFocus={focusTerminal}
               onTerminalInstance={(instance) => {
                 if (instance) instance.onRender(() => setRendered(true));

@@ -32,6 +32,28 @@ export function matchesShortcutKey(
   expectedCode: string,
 ): boolean;
 
+export type BrowserRefreshAction = 'reload' | 'reload-ignoring-cache';
+
+export function getBrowserRefreshAction(
+  input: {
+    type?: string;
+    key?: string;
+    code?: string;
+    control?: boolean;
+    ctrlKey?: boolean;
+    meta?: boolean;
+    metaKey?: boolean;
+    shift?: boolean;
+    shiftKey?: boolean;
+    alt?: boolean;
+    altGraph?: boolean;
+    modifiers?: readonly string[];
+    repeat?: boolean;
+    isAutoRepeat?: boolean;
+  },
+  isMac?: boolean,
+): BrowserRefreshAction | null;
+
 export function createTabShortcutState(options?: { isMac?: boolean }): {
   handleEvent: (input: TabShortcutInput) => TabShortcutResult;
   reset: () => void;

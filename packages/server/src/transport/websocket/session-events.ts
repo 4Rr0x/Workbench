@@ -67,22 +67,33 @@ export function wireSessionEvents(deps: SessionEventDeps): () => void {
     for (const session of agencyRuntime.list()) syncShellTerminal(session);
   }).catch(() => undefined);
 
+  const sessionActivityChain = new Map<string, Promise<void>>();
+
   const onAgencySessionChanged = (session: any): void => {
     refreshHistoryBindings();
     broadcast({ type: 'agency.session.changed', sessionId: session.id, session });
     if (session?.tab?.closedAt) tabCoordinator?.snapshot();
-    void tabReady.then(async () => {
+    const prev = sessionActivityChain.get(session.id) ?? Promise.resolve();
+    const next = prev.then(() => tabReady).then(async () => {
       const current = agencyRuntime.get(session.id);
       if (!current?.tab?.current) return;
       if (current.tab.closedAt) {
         await agencyActivityManager.closeTab(current.workspaceId, current.tab.id);
-        syncShellTerminal(current);
       } else {
-        await agencyActivityManager.ensureTab({ workspaceId: current.workspaceId, tabId: current.tab.id,
-          sessionId: current.id, source: current.kind === 'agent' ? 'cli' : 'shell', allowReopen: true });
-        syncShellTerminal(current);
+        await agencyActivityManager.ensureTab({
+          workspaceId: current.workspaceId,
+          tabId: current.tab.id,
+          sessionId: current.id,
+          source: current.kind === 'agent' ? 'cli' : 'shell',
+          allowReopen: true,
+        });
+      }
+      const latest = agencyRuntime.get(session.id);
+      if (latest?.tab?.current) {
+        syncShellTerminal(latest);
       }
     }).catch(error => console.error('[agency] activity registration failed:', String(error)));
+    sessionActivityChain.set(session.id, next);
   };
 
   const onAgencySessionActivity = (activity: any): void => {

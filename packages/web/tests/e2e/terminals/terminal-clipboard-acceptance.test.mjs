@@ -406,6 +406,10 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
 
   // Test OSC 52 clipboard sequence (BEL & ST terminated, UTF-8) + inactive-tab / query / malformed / replay guards
   await page.getByRole('tab', { name: /Codex CLI B/i }).click();
+  // Earlier test emitted terminal.history.revoked on term-b; simulate a fresh server replay confirming reattach.
+  await page.evaluate(() => {
+    window.emit({ type: 'terminal.replay', terminalId: 'term-b', data: '', offset: 0, reset: false });
+  });
   const agyPayload = 'AGY summary · 🚀\n```ts\nconst ok = true;\n```';
   const agyB64 = Buffer.from(agyPayload, 'utf8').toString('base64');
   // Inactive background tab (term-a while term-b is active) must not clobber clipboard
@@ -445,16 +449,62 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
   await page.waitForFunction(() => window.clipboardStore.includes('Second copy'));
   assert.equal(await page.evaluate(() => window.clipboardStore), agyPayload2);
 
-  // Query ('?'), malformed base64, and terminal.replay must NOT overwrite clipboard
+  // Query ('?'), malformed base64, invalid UTF-8, bad padding, incremental replay, dangling replay->live OSC, and revoked attachment must NOT overwrite clipboard
   await page.evaluate(() => {
     window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;?\x07' });
     window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;***not-base64***\x07' });
+    window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;SG=sbG8=\x07' });
+    window.emit({ type: 'terminal.output', terminalId: 'term-b', data: '\x1b]52;c;' + btoa(String.fromCharCode(0xff, 0xfe)) + '\x07' });
     window.emit({
       type: 'terminal.replay',
       terminalId: 'term-b',
       data: '\x1b]52;c;' + btoa('stale replay clipboard') + '\x07',
       offset: 10000,
       reset: true,
+    });
+    window.emit({
+      type: 'terminal.replay',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + btoa('incremental replay clipboard') + '\x07',
+      offset: 10100,
+      reset: false,
+    });
+    window.emit({
+      type: 'terminal.replay',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + btoa('dangling replay osc'),
+      offset: 10200,
+      reset: false,
+    });
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-b',
+      data: '\x07',
+      offset: 10201,
+    });
+  });
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.clipboardStore), agyPayload2);
+
+  // Unfocused overlay/input suppresses OSC 52, and revoked attachment suppresses OSC 52
+  await page.evaluate(() => {
+    const blocker = document.createElement('div');
+    blocker.className = 'wb-browser-dest-picker';
+    blocker.id = 'test-picker-blocker';
+    document.body.appendChild(blocker);
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + btoa('blocked by picker') + '\x07',
+      offset: 10300,
+    });
+    blocker.remove();
+    window.emit({ type: 'terminal.history.revoked', terminalId: 'term-b' });
+    window.emit({
+      type: 'terminal.output',
+      terminalId: 'term-b',
+      data: '\x1b]52;c;' + btoa('after attachment revoked') + '\x07',
+      offset: 10400,
     });
   });
   await page.waitForTimeout(80);

@@ -30,7 +30,7 @@ Each provider has its own validator in `packages/shared/src/browser/browser-tabs
 
 ## Data
 
-The `WebTab` type (stable `id`, `workspaceId`, `kind: 'web'`, `provider`, `title`, validated `url`, `order`, `selected`, timestamps, `closedAt`, and the ephemeral `runtimeState`, `cleanupRequired` and `launchId` fields) is defined in `packages/shared/src/browser/browser-tabs.ts`.
+The `WebTab` type (stable `id`, `workspaceId`, `kind: 'web'`, `provider`, `title`, validated `url`, `order`, `selected`, timestamps, `closedAt`, optional closed-history metadata `closedSeq`/`closedPaneId`/`closedPaneIndex`, and the ephemeral `runtimeState`, `cleanupRequired` and `launchId` fields) is defined in `packages/shared/src/browser/browser-tabs.ts`.
 
 ### Durable Storage (`agency-web-tabs.json`)
 

@@ -1,5 +1,5 @@
 import { assignCreatedTab, DEFAULT_CLOSED_TAB_HISTORY_LIMIT, getPaneNodes, reconcileLayout, restoreReopenedTabLayout } from '@anvilary/workbench-shared';
-import type { AgencyClientMessage, AgencyRuntimeSession, AgencyServerMessage, EditorTabClientMessage, RecentlyClosedTab, WebTabClientMessage, WorkspaceId, WorkspacePaneLayout } from '@anvilary/workbench-shared';
+import type { AgencyClientMessage, AgencyRuntimeSession, AgencyServerMessage, EditorTabClientMessage, RecentlyClosedTab, RuntimeSessionId, WebTabClientMessage, WorkspaceId, WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { AgencyRuntimeError, type AgencySessionRuntime } from '../sessions/session-runtime.js';
 import type { AgencyWorkspaceStore } from './workspace-store.js';
 import { WorkspaceMutex } from './workspace-lock.js';
@@ -430,9 +430,6 @@ export class AgencyTabCoordinator {
           const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current && !s.tab.closedAt);
           if (!source) throw new AgencyRuntimeError('not-found', 'Tab does not exist');
           const closedMeta = this.allocateClosedMeta(message.workspaceId, message.tabId);
-          if (source.tab?.selected) {
-            await this.selectFallback(message.workspaceId, message.tabId);
-          }
           await this.native.tabAction(message.workspaceId, message.tabId, 'close', closedMeta);
           await this.selectFallback(message.workspaceId);
           await this.enforceClosedHistoryCap(message.workspaceId);
@@ -509,6 +506,7 @@ export class AgencyTabCoordinator {
     workspaceId: WorkspaceId;
     tabId: string | null;
     kind?: 'terminal' | 'agent' | 'web' | 'editor';
+    sessionId?: RuntimeSessionId;
     paneId?: string | null;
     paneIndex?: number | null;
     layout?: WorkspacePaneLayout;
@@ -530,13 +528,18 @@ export class AgencyTabCoordinator {
 
         if (!entry && message.tabId) {
           const nativeClosed = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab?.current && s.tab?.closedAt !== null);
-          if (nativeClosed?.tab) {
+          const isExplicitlyTerminated = Boolean(
+            nativeClosed?.stoppedByUser &&
+            !['starting', 'running', 'stopping'].includes(nativeClosed.lifecycle) &&
+            nativeClosed.tab?.closedSeq == null,
+          );
+          if (nativeClosed?.tab && !isExplicitlyTerminated) {
             kind = nativeClosed.kind;
             targetTabId = nativeClosed.tab.id;
             originalOrder = nativeClosed.tab.order;
             preferredPaneId = nativeClosed.tab.closedPaneId ?? null;
             preferredPaneIndex = nativeClosed.tab.closedPaneIndex ?? null;
-          } else {
+          } else if (!nativeClosed) {
             const webClosed = this.browser.getTabState(message.tabId);
             if (webClosed && webClosed.workspaceId === message.workspaceId && webClosed.closedAt !== null) {
               kind = 'web';
@@ -568,6 +571,7 @@ export class AgencyTabCoordinator {
         }
 
         let restoredTabId = targetTabId;
+        let restoredSessionId: RuntimeSessionId | undefined;
         let alreadyOpenDuplicate = false;
 
         if (kind === 'web') {
@@ -581,7 +585,8 @@ export class AgencyTabCoordinator {
           alreadyOpenDuplicate = reopened.id !== targetTabId;
           this.publish({ type: 'agency.editorTab.changed', change: 'updated', workspaceId: message.workspaceId, tab: reopened });
         } else {
-          await this.native.reopenTab(message.workspaceId, targetTabId);
+          const reopenedSession = await this.native.reopenTab(message.workspaceId, targetTabId);
+          restoredSessionId = reopenedSession.id;
           await this.editor?.clearWorkspaceSelection(message.workspaceId);
           await this.browser.clearWorkspaceSelection(message.workspaceId);
         }
@@ -633,6 +638,7 @@ export class AgencyTabCoordinator {
           workspaceId: message.workspaceId,
           tabId: restoredTabId,
           kind,
+          ...(restoredSessionId ? { sessionId: restoredSessionId } : {}),
           paneId: finalPaneId,
           paneIndex: finalPaneIndex,
           ...(layout ? { layout } : {}),

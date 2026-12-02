@@ -76,7 +76,9 @@ export async function handleSessionMessage(
       try {
         const result = await tabCoordinator.reopenTab(message);
         if (result.tabId && (result.kind === 'terminal' || result.kind === 'agent')) {
-          const reopened = agencyRuntime.list(message.workspaceId).find(s => s.tab?.id === result.tabId);
+          const reopened = result.sessionId
+            ? agencyRuntime.get(result.sessionId)
+            : agencyRuntime.list(message.workspaceId).find(s => s.tab?.id === result.tabId && s.tab.current);
           if (reopened) {
             await agencyActivityManager.ensureTab({
               workspaceId: reopened.workspaceId,

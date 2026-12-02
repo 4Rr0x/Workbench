@@ -27,6 +27,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const ACTIVE = new Set(['starting', 'running', 'stopping']);
 const MAX_ACTIVE_SESSIONS = MAX_SESSIONS;
 const NOW = (): string => new Date().toISOString();
+const AT_LEAST_NOW = (prev?: string | null): string => {
+  const prevMs = prev ? Date.parse(prev) : 0;
+  return new Date(Math.max(Date.now(), Number.isFinite(prevMs) ? prevMs : 0)).toISOString();
+};
 const NEXT_NOW = (prev?: string | null): string => {
   const prevMs = prev ? Date.parse(prev) : 0;
   return new Date(Math.max(Date.now(), Number.isFinite(prevMs) ? prevMs + 1 : 0)).toISOString();
@@ -761,10 +765,11 @@ export class AgencySessionRuntime extends EventEmitter {
             const wasSelected = rows.find(s => s.tab?.id === tabId && s.tab.current)?.tab?.selected;
             const next = rows.filter(s => s.tab?.current && !s.tab.closedAt && s.tab.id !== tabId).sort((a,b) => a.tab!.order - b.tab!.order)[0];
             const changed: AgencyRuntimeSession[] = [];
-            const updatedAt = NOW();
             for (const row of rows) {
               if (!row.tab) continue;
               const tab = { ...row.tab };
+              const updatedAt = AT_LEAST_NOW(row.updatedAt);
+              const markStopped = tab.id === tabId;
               if (tab.id === tabId) {
                 tab.closedAt = tab.closedAt ?? updatedAt;
                 tab.selected = false;
@@ -777,17 +782,18 @@ export class AgencySessionRuntime extends EventEmitter {
               if (
                 tab.selected === row.tab.selected &&
                 tab.closedAt === row.tab.closedAt &&
-                (tab.closedSeq ?? null) === (row.tab.closedSeq ?? null)
+                (tab.closedSeq ?? null) === (row.tab.closedSeq ?? null) &&
+                (!markStopped || row.stoppedByUser === true)
               ) continue;
               changed.push(row);
-              this.sessions.set(row.id, { ...row, tab, updatedAt });
+              this.sessions.set(row.id, { ...row, ...(markStopped ? { stoppedByUser: true } : {}), tab, updatedAt });
             }
             if (!changed.length) return;
             try { await this.persist(); }
             catch (error) {
               for (const row of changed) {
                 const current = this.sessions.get(row.id)!;
-                this.sessions.set(row.id, { ...current, tab: row.tab, updatedAt: row.updatedAt });
+                this.sessions.set(row.id, { ...current, stoppedByUser: row.stoppedByUser, tab: row.tab, updatedAt: row.updatedAt });
               }
               throw error;
             }
@@ -807,10 +813,10 @@ export class AgencySessionRuntime extends EventEmitter {
         const wasSelected = rows.find(s => s.tab?.id === tabId && s.tab.current)?.tab?.selected;
         const next = rows.filter(s => s.tab?.current && !s.tab.closedAt && s.tab.id !== tabId).sort((a,b) => a.tab!.order - b.tab!.order)[0];
         const changed: AgencyRuntimeSession[] = [];
-        const updatedAt = NOW();
         for (const row of rows) {
           if (!row.tab) continue;
           const tab = { ...row.tab };
+          const updatedAt = AT_LEAST_NOW(row.updatedAt);
           if (tab.id === tabId) {
             tab.closedAt = updatedAt;
             tab.selected = false;

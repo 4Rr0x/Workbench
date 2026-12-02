@@ -1,8 +1,9 @@
 import { useEffect, type MutableRefObject } from 'react';
 import { findPaneNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
+import { getBrowserRefreshAction, hasBlockingShortcutOverlay, type BrowserRefreshAction } from '@anvilary/workbench-shared/tab-shortcuts';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 
-export type BrowserRefreshAction = 'reload' | 'reload-ignoring-cache';
+export type { BrowserRefreshAction };
 
 export interface UseBrowserRefreshShortcutsOptions {
   layoutRef: MutableRefObject<WorkspacePaneLayout>;
@@ -16,21 +17,20 @@ export function getBrowserRefreshCommandAction(
   },
   isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform),
 ): BrowserRefreshAction | null {
-  if (event.repeat || event.altKey || event.getModifierState?.('AltGraph')) return null;
-  const key = event.key.toLowerCase();
-  const code = event.code;
-  const isF5 = key === 'f5' || code === 'F5';
-  const primaryMod = (event.ctrlKey && !event.metaKey) || (isMac && event.metaKey && !event.ctrlKey);
-  if (isF5 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-    return 'reload';
-  }
-  if (isF5 && primaryMod && !event.shiftKey) {
-    return 'reload-ignoring-cache';
-  }
-  if (key === 'r' && primaryMod) {
-    return event.shiftKey ? 'reload-ignoring-cache' : 'reload';
-  }
-  return null;
+  return getBrowserRefreshAction(
+    {
+      type: 'keyDown',
+      key: event.key,
+      code: event.code,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      alt: event.altKey,
+      altGraph: Boolean(event.getModifierState?.('AltGraph')),
+      repeat: event.repeat,
+    },
+    isMac,
+  );
 }
 
 /**
@@ -47,7 +47,7 @@ export function useBrowserRefreshShortcuts({
     const onRefreshKeyDown = (event: KeyboardEvent) => {
       const action = getBrowserRefreshCommandAction(event);
       if (!action) return;
-      if (document.querySelector('[role="dialog"], [role="menu"], .wb-tab-name-input')) return;
+      if (hasBlockingShortcutOverlay()) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
       const targetEl = (event.target instanceof Element ? event.target : null) ?? activeEl;

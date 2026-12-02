@@ -6,8 +6,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Terminal } from '@xterm/xterm';
 import { TerminalOutput } from './terminal-output.js';
 import type { TerminalId } from '@anvilary/workbench-shared';
-import { matchesShortcutKey } from '@anvilary/workbench-shared/tab-shortcuts';
-import { readClipboard, writeClipboard } from '../../shared/lib/clipboard.js';
+import { hasBlockingShortcutOverlay, matchesShortcutKey } from '@anvilary/workbench-shared/tab-shortcuts';
+import { readClipboard } from '../../shared/lib/clipboard.js';
 import type { AgentConnection } from '../../connection/connection.js';
 import { isConsolePasteKey } from './console-paste.js';
 import { t } from '../../i18n/index.js';
@@ -23,7 +23,7 @@ import { readTerminalRestore, rememberTerminalRestore } from './terminal-warm-se
 
 import { TerminalClipboard, type TerminalClipboardNotice } from './terminal-clipboard.js';
 import { cleanHistoryLine, containsTuiMarkers } from './terminal-history-copy.js';
-import { terminalCtrlAPassthrough } from './terminal-shortcut-preference.js';
+import { terminalCtrlAPassthrough, terminalTabShortcutPassthrough } from './terminal-shortcut-preference.js';
 import { TerminalContextMenu } from './TerminalContextMenu.js';
 import { TerminalSearchBar } from './TerminalSearchBar.js';
 import { PaneFeedback } from '../panes/PaneFeedback.js';
@@ -93,6 +93,8 @@ interface TerminalViewProps {
   connection: AgentConnection;
   /** Solo la pestana activa se ve; las demas quedan montadas pero ocultas. */
   active: boolean;
+  /** True when the hosting split pane owns workspace focus (defaults true for standalone views). */
+  paneFocused?: boolean;
   theme: 'light' | 'dark';
   /**
    * Si al activarse se lleva el foco del teclado. La consola del panel derecho
@@ -131,6 +133,7 @@ export function TerminalView({
   terminalId,
   connection,
   active,
+  paneFocused = true,
   theme,
   autoFocus = true,
   pasteOnCtrlV = false,
@@ -199,6 +202,8 @@ export function TerminalView({
   // Same idea for `active`: the mount effect must read the current value without re-running.
   const activeRef = useRef(active);
   activeRef.current = active;
+  const paneFocusedRef = useRef(paneFocused);
+  paneFocusedRef.current = paneFocused;
 
   // Manejo de la tecla Escape para cerrar el visor de historial y volver a la terminal activa
   useEffect(() => {
@@ -318,6 +323,8 @@ export function TerminalView({
     // The terminal may be disposed while the chunk loads; `terminalDisposed` keeps a late addon off it.
     let webglAttempted = false;
     let terminalDisposed = false;
+    let attachmentRevoked = false;
+    let terminalClosed = false;
     // Al desmontar hay que soltar el addon aunque el terminal ya se haya ido: es
     // duenio de un contexto WebGL y de sus canvas (WB-05, conjunto caliente).
     let webglAddon: { dispose: () => void } | null = null;
@@ -645,22 +652,50 @@ export function TerminalView({
       if (status !== 'open') clipboard.invalidate();
     });
 
-    // Support OSC 52 clipboard writes (used by AGY /copy and terminal TUI tools).
-    // Ignore history replay and inactive background tabs so switching/reopening never overwrites the clipboard.
+    // Support write-only OSC 52 clipboard writes (used by AGY /copy and terminal TUI tools).
+    // Ignore replays (full and incremental), revoked/disposed attachments, unfocused windows,
+    // background panes/tabs, blocking overlays, and clipboard read queries ('?').
     const MAX_OSC52_BASE64_LENGTH = 8 * 1024 * 1024;
     const osc52Disposable = terminal.parser.registerOscHandler(52, (data) => {
       const sep = data.indexOf(';');
       if (sep === -1) return false;
       const selectionTarget = data.slice(0, sep);
       if (selectionTarget !== '' && !/^[cpsq0-7]+$/i.test(selectionTarget)) return false;
-      if (restoringReplay.current || !activeRef.current) return true;
+      if (
+        restoringReplay.current ||
+        terminalDisposed ||
+        attachmentRevoked ||
+        !activeRef.current ||
+        !paneFocusedRef.current ||
+        document.visibilityState !== 'visible' ||
+        !documentHasWindowFocus(document) ||
+        hasBlockingShortcutOverlay(document)
+      ) {
+        return true;
+      }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        activeEl !== gestureTarget &&
+        (activeEl instanceof HTMLInputElement ||
+          activeEl instanceof HTMLTextAreaElement ||
+          (activeEl as HTMLElement).isContentEditable)
+      ) {
+        return true;
+      }
       if (selectionTarget !== '' && !/[cp]/i.test(selectionTarget)) return true;
 
       const payload = data.slice(sep + 1);
       if (!payload || payload === '?') return true;
       const compact = payload.replace(/[\r\n\t ]+/g, '');
       if (!compact || compact.length > MAX_OSC52_BASE64_LENGTH) return true;
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) return true;
+      if (
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(compact) ||
+        compact.length % 4 === 1 ||
+        (compact.includes('=') && compact.length % 4 !== 0)
+      ) {
+        return true;
+      }
       const padded = compact + '='.repeat((4 - (compact.length % 4)) % 4);
       let decoded: string;
       try {
@@ -669,14 +704,12 @@ export function TerminalView({
         for (let i = 0; i < binary.length; i += 1) {
           bytes[i] = binary.charCodeAt(i);
         }
-        decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
         return true;
       }
       if (!decoded) return true;
-      void writeClipboard(decoded, connection.isRemoteClient?.() ?? false).then((ok) => {
-        notify(ok ? 'copied' : 'clipboardUnavailable', ok ? 'success' : 'error');
-      });
+      void clipboardRef.current?.writeOsc52(decoded);
       return true;
     });
 
@@ -713,7 +746,9 @@ export function TerminalView({
       const isW = matchesShortcutKey(key, event.code, 'w', 'KeyW');
       const isT = matchesShortcutKey(key, event.code, 't', 'KeyT');
       if (primaryTabMod && !altGr && ((isW && !event.shiftKey) || isT)) {
-        return false;
+        if (event.shiftKey || !terminalTabShortcutPassthrough()) {
+          return false;
+        }
       }
 
       const consume = () => {
@@ -841,10 +876,17 @@ export function TerminalView({
           output.output(message.data, message.offset);
           break;
         case 'terminal.replay':
+          if (!terminalClosed) attachmentRevoked = false;
           output.replay(message);
           break;
         case 'terminal.history.revoked':
+          attachmentRevoked = true;
+          clipboard.invalidate();
+          closeMenu(false);
+          break;
         case 'terminal.closed':
+          terminalClosed = true;
+          attachmentRevoked = true;
           clipboard.invalidate();
           closeMenu(false);
           break;

@@ -173,6 +173,16 @@ export function buildSettingsSearchCatalog({
     keywords: ['terminal', 'clipboard', 'shortcut', 'ctrl+a', 'select all', 'readline', 'tmux'],
   });
 
+  items.push({
+    id: 'terminal-tab-shortcuts',
+    tabId: 'terminal',
+    targetId: 'setting-card-terminal-tab-shortcuts',
+    categoryName: t('settings.category.terminal'),
+    title: t('settings.terminal.tabShortcuts'),
+    description: t('settings.terminal.tabShortcutsSend'),
+    keywords: ['terminal', 'shortcut', 'ctrl+t', 'ctrl+w', 'tab', 'bash', 'vim', 'fzf', 'readline'],
+  });
+
   for (const shell of shellChoices) {
     items.push({
       id: `terminal-shell-${shell.id}`,

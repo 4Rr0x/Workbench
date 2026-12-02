@@ -167,6 +167,8 @@ export function PaneHeader({
     if (entry.kind === 'agent' && entry.profileId) {
       return profiles.find((p) => p.id === entry.profileId)?.label ?? entry.profileId;
     }
+    if (entry.kind === 'web' && entry.url) return entry.url;
+    if (entry.kind === 'editor' && entry.filePath) return entry.filePath;
     return entry.tabId;
   }
 

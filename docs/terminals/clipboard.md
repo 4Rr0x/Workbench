@@ -38,3 +38,14 @@ The first copy request flushes queued history and captures any remaining partial
 The text clipboard limit is 25 million UTF-16 code units. Workbench rejects oversized copies and leaves the clipboard contents intact. The history drawer can still copy loaded pages. Workbench has no terminal archive export-to-file action.
 
 Local Electron uses its existing native text clipboard bridge. Browser tabs and remote clients use their own browser's clipboard and permissions. Workbench reports a failure if clipboard access is denied.
+
+## Terminal-initiated OSC 52 writes
+
+Interactive tools inside a terminal can write UTF-8 text to the clipboard via OSC 52 (`ESC ] 52 ; c ; <base64> BEL/ST`) under a strict write-only policy:
+
+- Clipboard read queries (`?`), empty payloads, non-`c`/`p` selection targets, malformed base64, invalid UTF-8, and payloads over 8 MiB base64 (or 25 million decoded characters) are rejected without touching the clipboard or sending anything to the PTY.
+- OSC 52 writes are accepted only from live output of the currently visible, focused-pane terminal while the Workbench window is visible and focused, with no blocking overlay or non-terminal input focused.
+- Full-reset replays, incremental reconnect replays, split replay-to-live escape boundaries, detached/background tabs, and revoked or disposed renderers are ignored so reconnecting or switching tabs cannot overwrite the clipboard.
+- Remote clients never invoke the host desktop clipboard IPC bridge and fall back to the remote browser's own Clipboard API.
+
+Under **Settings -> Terminal -> Ctrl+T / Ctrl+W behavior**, users who rely on shell or editor bindings such as `Ctrl+W` (backward-kill-word) or `Ctrl+T` can pass those shortcuts through to the terminal while keeping `Ctrl+Shift+T` (reopen closed tab) and outside-terminal tab shortcuts active.
