@@ -116,7 +116,7 @@ responding:
 - that `Ctrl+V` and `Alt+V` still reach the CLI untouched (image pasting breaks
   if anything intercepts those keys);
 - that reloading the browser keeps the processes and repaints the screen;
-- that closing a tab really ends the process, without leaving orphans.
+- that choosing **Terminate & close** or terminating via the Session Manager really ends the process without leaving orphans, while **Keep running** keeps it alive across reopen;
 
 ## Demo data and screenshots
 

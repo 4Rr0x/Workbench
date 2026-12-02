@@ -921,7 +921,7 @@ export function WorkbenchApp({ connection, theme: _themeProp }: { connection: Ag
                 >
                   <span className="wb-menu-item-text">{t('settings.open')}</span>
                   {getActionShortcutLabel('general.openSettings', resolvedShortcuts) && (
-                    <span className="wb-menu-shortcut">{getActionShortcutLabel('general.openSettings', resolvedShortcuts)}</span>
+                    <span className="wb-menu-shortcut" aria-hidden="true">{getActionShortcutLabel('general.openSettings', resolvedShortcuts)}</span>
                   )}
                 </button>
               </div>

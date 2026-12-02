@@ -74,7 +74,7 @@ function Harness() {
 
   return React.createElement(WorkspaceView, {
     workspace, profiles: [], sessions, webTabs: [], connection, request,
-    sendImmediate: connection.sendImmediate, online: true, onDone() {}, onSaveLayout: async () => {},
+    sendImmediate: connection.sendImmediate, online: true, terminalClosePolicy: 'keep', onDone() {}, onSaveLayout: async () => {},
   });
 }
 createRoot(document.getElementById('root')).render(React.createElement(Harness));

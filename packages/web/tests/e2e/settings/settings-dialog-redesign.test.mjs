@@ -384,11 +384,11 @@ test('SettingsDialog acceptance suite: 2-pane navigation, tabs, accessibility, a
 
     const navTabs = page.locator('.wb-settings-nav-item');
     const tabCount = await navTabs.count();
-    assert.equal(tabCount, 7, 'Expected 7 tabs (Appearance merged into General, including browser and legacy panels)');
+    assert.equal(tabCount, 8, 'Expected 8 tabs (General, Terminal, Shortcuts, Browser, Agents, Usage, Panels, About)');
 
     // Verify SVG icons on all nav items (no colorful emojis)
     const navSvgCount = await page.locator('.wb-settings-nav-icon svg').count();
-    assert.equal(navSvgCount, 7, 'All 7 nav items should use consistent SVG icons');
+    assert.equal(navSvgCount, 8, 'All 8 nav items should use consistent SVG icons');
 
     // Verify authoritative version display at bottom-left
     const versionEl = page.locator('.wb-settings-version');
@@ -435,7 +435,7 @@ test('SettingsDialog acceptance suite: 2-pane navigation, tabs, accessibility, a
     await clearBtn.click();
     await page.waitForTimeout(100);
     const restoredTabCount = await page.locator('.wb-settings-nav-item').count();
-    assert.equal(restoredTabCount, 7, 'Clearing search should restore normal tab navigation');
+    assert.equal(restoredTabCount, 8, 'Clearing search should restore normal tab navigation');
 
     // 5. Navigate to Terminal Tab
     const terminalTab = page.locator('#settings-tab-terminal');

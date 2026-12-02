@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AgencyCliProfile, AgencyRuntimeSession, AgencyWorkspace, CliProfileId,
-  EditorTab, MawActivityState, RecentlyClosedTab, SplitDirection, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
+  EditorTab, MawActivityState, RecentlyClosedTab, SplitDirection, TerminalClosePolicy, WebTab, WebTabProvider, WorkspaceId, WorkspacePaneLayout,
   BrowserFavorite,
 } from '@anvilary/workbench-shared';
 import {
@@ -63,6 +63,7 @@ interface Props {
   savedLayout?: WorkspacePaneLayout;
   onSaveLayout?: (workspaceId: WorkspaceId, layout: WorkspacePaneLayout) => Promise<unknown>;
   appSettings?: AppSettingsApi;
+  terminalClosePolicy?: TerminalClosePolicy;
   activeWorkspace?: boolean;
   onOpenSessionManager?: () => void;
 }
@@ -93,6 +94,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   savedLayout,
   onSaveLayout,
   appSettings,
+  terminalClosePolicy: terminalClosePolicyProp,
   activeWorkspace = true,
   onOpenSessionManager,
 }: Props): JSX.Element {
@@ -788,7 +790,7 @@ export const WorkspaceView = memo(function WorkspaceView({
 
   const close = (tab: WorkspaceTab) => removeTab(tab, 'close');
   const terminate = (tab: WorkspaceTab) => removeTab(tab, 'terminate');
-  const terminalClosePolicy = appSettings?.status?.terminalClosePolicy ?? 'ask';
+  const terminalClosePolicy = terminalClosePolicyProp ?? appSettings?.status?.terminalClosePolicy ?? 'ask';
 
   const requestCloseTab = useCallback((tab: WorkspaceTab) => {
     if (closingInFlight.current.has(tab.id)) return;

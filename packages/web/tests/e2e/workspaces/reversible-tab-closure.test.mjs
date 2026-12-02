@@ -374,7 +374,7 @@ function Harness() {
   return React.createElement(WorkspaceView, {
     workspace, profiles: [], sessions, webTabs, editorTabs, closedTabs,
     connection, request,
-    online: true, onDone() {},
+    online: true, terminalClosePolicy: 'keep', onDone() {},
     savedLayout,
     onSaveLayout: async (_wsId, layout) => { setSavedLayout(layout); },
   });
@@ -663,44 +663,23 @@ test('Rapid consecutive Ctrl+Shift+T / Ctrl+T, focus contexts (terminal, editor,
   await page.keyboard.press('Control+t');
   await page.getByRole('tab', { name: /New Shell 15/ }).waitFor();
 
-  // 8. Ctrl+T+W from terminal focus -> opens 1 browser tab, 0 new terminals, no PTY leak
+  // 8. Ctrl+Shift+B (independent New browser tab shortcut) from terminal focus -> opens 1 browser tab, 0 new terminals, no PTY leak
   await page.locator('.xterm-helper-textarea').last().focus();
   const termsBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.keyboard.down('w');
-  await page.keyboard.up('w');
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
+  await page.keyboard.press('Control+Shift+B');
   await page.getByRole('tab', { name: /DuckDuckGo 16/ }).waitFor();
   await page.waitForTimeout(40);
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore, 'Ctrl+T+W must not create a terminal');
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore, 'Ctrl+Shift+B must not create a terminal');
   assert.equal(
-    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14'))),
+    await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14') || m.data.includes('\x02'))),
     false,
-    'Ctrl+T+W must not leak control bytes into terminal input',
+    'Ctrl+Shift+B must not leak control bytes into terminal input',
   );
 
-  // 9. Ctrl+T+W from tab bar focus (releasing Control BEFORE T and W), then empty workspace Ctrl+T+W
+  // 9. Ctrl+Shift+B from tab bar focus
   await page.getByRole('tab', { name: /New Shell 15/ }).focus();
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.keyboard.down('w');
-  await page.keyboard.up('Control');
-  await page.keyboard.up('t');
-  await page.keyboard.up('w');
+  await page.keyboard.press('Control+Shift+B');
   await page.getByRole('tab', { name: /DuckDuckGo 17/ }).waitFor();
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
-
-  // 10. Focus switch mid-chord cancels Ctrl+T cleanly (no unintended terminal or close)
-  await page.getByRole('tab', { name: /New Shell 15/ }).click();
-  await page.locator('.xterm-helper-textarea').last().focus();
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.getByRole('tab', { name: /DuckDuckGo 16/ }).focus();
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
-  await page.waitForTimeout(40);
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
 
   assert.deepEqual(errors, []);
@@ -912,14 +891,9 @@ test('Middle-mouse tab closure: closes active/inactive terminal, browser, and ed
     }, true);
   });
 
-  // Create a browser tab (DuckDuckGo 11) via Ctrl+T+W, then re-focus Shell A terminal
+  // Create a browser tab (DuckDuckGo 11) via Ctrl+Shift+B, then re-focus Shell A terminal
   await page.locator('.xterm-helper-textarea').last().focus();
-  await page.keyboard.down('Control');
-  await page.keyboard.down('t');
-  await page.keyboard.down('w');
-  await page.keyboard.up('w');
-  await page.keyboard.up('t');
-  await page.keyboard.up('Control');
+  await page.keyboard.press('Control+Shift+B');
   const webTabBtn = page.getByRole('tab', { name: /DuckDuckGo 11/ });
   await webTabBtn.waitFor();
   await page.getByRole('tab', { name: /Shell A/ }).click();

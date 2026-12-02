@@ -455,21 +455,22 @@ export function PaneHeader({
               label={t('agency.tabs.add')}
               onClose={() => setMenuOpen(false)}
             >
-              <button type="button" role="menuitem" onClick={() => choose('terminal')}>
+              <button type="button" role="menuitem" aria-keyshortcuts={newTerminalHint || undefined} onClick={() => choose('terminal')}>
                 <span className="agency-dropdown-label">{t('agency.tabs.newTerminal')}</span>
-                {newTerminalHint && <span className="wb-menu-shortcut">{newTerminalHint}</span>}
+                {newTerminalHint && <span className="wb-menu-shortcut" aria-hidden="true">{newTerminalHint}</span>}
               </button>
               <button
                 type="button"
                 role="menuitem"
                 className="agency-dropdown-item-browser"
+                aria-keyshortcuts={newBrowserHint || undefined}
                 onClick={() => {
                   setMenuOpen(false);
                   onAddWebTabClick();
                 }}
               >
                 <span className="agency-dropdown-label">{t('agency.web.newTab')}</span>
-                {newBrowserHint && <span className="wb-menu-shortcut">{newBrowserHint}</span>}
+                {newBrowserHint && <span className="wb-menu-shortcut" aria-hidden="true">{newBrowserHint}</span>}
               </button>
               <button
                 type="button"
@@ -522,7 +523,7 @@ export function PaneHeader({
                     }}
                   >
                     <span className="agency-dropdown-label">{t('agency.tabs.reopenClosed')}</span>
-                    {reopenHint && <span className="wb-menu-shortcut">{reopenHint}</span>}
+                    {reopenHint && <span className="wb-menu-shortcut" aria-hidden="true">{reopenHint}</span>}
                   </button>
                 )}
                 {closedTabs.length === 0 && orphanedDetached.length === 0 && (
@@ -645,7 +646,7 @@ export function PaneHeader({
               }}
             >
               <span className="agency-dropdown-label">{t('agency.tabs.closeNamed', { name: getWorkspaceTabDisplayName(contextMenuTab, profiles) })}</span>
-              {closeTabHint && <span className="wb-menu-shortcut">{closeTabHint}</span>}
+              {closeTabHint && <span className="wb-menu-shortcut" aria-hidden="true">{closeTabHint}</span>}
             </button>
             {contextMenuTab.kind === 'native' &&
               ['starting', 'running', 'stopping'].includes(contextMenuTab.session.lifecycle) &&
@@ -750,7 +751,7 @@ export function PaneHeader({
               }}
             >
               <span className="agency-dropdown-label">{t('agency.splits.splitVertically')}</span>
-              {splitVHint && <span className="wb-menu-shortcut">{splitVHint}</span>}
+              {splitVHint && <span className="wb-menu-shortcut" aria-hidden="true">{splitVHint}</span>}
             </button>
             <button
               type="button"
@@ -764,7 +765,7 @@ export function PaneHeader({
               }}
             >
               <span className="agency-dropdown-label">{t('agency.splits.splitHorizontally')}</span>
-              {splitHHint && <span className="wb-menu-shortcut">{splitHHint}</span>}
+              {splitHHint && <span className="wb-menu-shortcut" aria-hidden="true">{splitHHint}</span>}
             </button>
             {showSinglePane && onSinglePane && (
               <button

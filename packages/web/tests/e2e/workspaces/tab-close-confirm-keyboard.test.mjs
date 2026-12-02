@@ -130,15 +130,15 @@ test('tab close confirmation keyboard contract', { timeout: 60000 }, async (t) =
   if (!ctx) { t.skip('Chromium is not installed'); return; }
   const { page, errors } = ctx;
 
-  // Confirm is the default focused control.
+  // Safe non-destructive Keep running is the default focused control for active terminals.
   await page.focus('#opener');
   await openClose(page, 'a');
-  assert.equal(await activeId(page), 'Close session');
+  assert.equal(await activeId(page), 'Keep running');
 
   // Enter confirms once; a second Enter and a click cannot confirm again.
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'Close session' }).click();
+  await page.getByRole('button', { name: 'Keep running' }).click();
   assert.deepEqual(await events(page), ['confirm:a']);
   assert.deepEqual(await page.evaluate(() => window.windowKeys), [], 'handled Enter must not reach window listeners');
   await closeDialog(page);
@@ -190,7 +190,7 @@ test('tab close confirmation keyboard contract', { timeout: 60000 }, async (t) =
   await page.keyboard.press('Tab');
   assert.equal(await activeId(page), 'Cancel');
   await page.keyboard.press('Shift+Tab');
-  assert.equal(await activeId(page), 'Close session');
+  assert.equal(await activeId(page), 'Keep running');
   await closeDialog(page);
 
   // Keys are never delivered to a focused xterm while the dialog is open,

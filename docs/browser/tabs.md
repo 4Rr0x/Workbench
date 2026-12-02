@@ -22,7 +22,7 @@ Workbench embeds provider pages (ChatGPT, GitHub, Perplexity and other sites) as
 - Closing a tab that cannot be torn down persists `cleanupRequired` instead of faking closure; siblings are unaffected.
 - A transient provider homepage redirect does not erase a committed conversation URL. Explicit navigation can.
 - Tab ownership is verified by tab and workspace ID, never guessed from a URL or title.
-- Tabs can be reordered by dragging. Completion notifications follow the [session contract](../architecture/session-contract.md).
+- Tabs can be reordered by dragging, opened via configurable shortcuts (`Ctrl+Shift+B` by default for a new browser tab), reloaded (`F5`/`Ctrl+R`, cache-bypass `Ctrl+F5`/`Ctrl+Shift+R`), focused (`Ctrl+L`), searched (`Ctrl+F`), and zoomed (`Ctrl++`/`Ctrl+-`/`Ctrl+0`) across both renderer focus and native Electron `WebContentsView` focus via **Settings -> Shortcuts**. Completion notifications follow the [session contract](../architecture/session-contract.md).
 
 ## URL policy
 
