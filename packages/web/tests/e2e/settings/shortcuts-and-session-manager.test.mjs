@@ -395,6 +395,8 @@ test('Settings > Shortcuts, Safe Terminal Closure Policy, and Session Manager E2
   await page.keyboard.press('Escape');
   await page.locator('.wb-pane-add-tab').focus();
   await page.keyboard.press('Alt+b');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('.wb-browser-dest-section-engine .wb-browser-dest-go-btn').click();
   await page.getByRole('tab', { name: /Browser/ }).waitFor();
 
   // Reset all with confirmation restores Ctrl+Shift+B

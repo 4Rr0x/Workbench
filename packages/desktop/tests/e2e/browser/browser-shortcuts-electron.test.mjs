@@ -74,9 +74,9 @@ function makeSession(id, tabId, name, terminalId, order, selected) {
   };
 }
 
-function makeWebTab(id, title, url, order, selected) {
+function makeWebTab(id, title, url, order, selected, provider = 'other') {
   return {
-    id, workspaceId: ws, provider: 'other', title, url, order, selected,
+    id, workspaceId: ws, provider, title, url, order, selected,
     runtimeState: 'client-managed', createdAt: now, updatedAt: now, closedAt: null,
   };
 }
@@ -150,7 +150,7 @@ function Harness() {
     if (message.type === 'agency.webTab.create') {
       const n = ++window.nextCounter;
       const newTabId = '77777777-7777-4777-8777-7777777777' + String(n).padStart(2, '0');
-      const created = makeWebTab(newTabId, (message.title || 'Browser') + ' ' + n, message.url || (window.__TARGET_ORIGIN + '/page-new-' + n), n, true);
+      const created = makeWebTab(newTabId, (message.title || 'Browser') + ' ' + n, message.url || (window.__TARGET_ORIGIN + '/page-new-' + n), n, true, message.provider || 'other');
       const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
       const nextWeb = [...snap.webTabs.map((w) => ({ ...w, selected: false })), created];
       window.createdWebTabs = [...(window.createdWebTabs || []), created];
@@ -302,11 +302,23 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
       path: url.pathname,
       pragma: req.headers.pragma || '',
       cacheControl: req.headers['cache-control'] || '',
+      cookie: req.headers.cookie || '',
     });
     if (url.pathname === '/cached.js') {
       res.setHeader('Content-Type', 'application/javascript');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.end('window.__cachedLoaded = (window.__cachedLoaded || 0) + 1;');
+      return;
+    }
+    if (url.pathname === '/auth-login') {
+      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('Set-Cookie', 'wb_session=persisted_ok; Path=/; HttpOnly');
+      res.end('<!doctype html><html><body>logged-in</body></html>');
+      return;
+    }
+    if (url.pathname === '/auth-check') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><html><body>cookie=${req.headers.cookie || ''}</body></html>`);
       return;
     }
     res.setHeader('Content-Type', 'text/html');
@@ -347,6 +359,7 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
       .wb-split-pane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
       .wb-pane-header{display:flex;height:36px;position:relative;z-index:2;background:#111}
       .wb-pane-body{flex:1;display:flex;min-height:0;min-width:0;position:relative;overflow:hidden}
+      .wb-pane-browser-picker-overlay{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center}
       .wb-browser-pane,.wb-browser-viewer,.wb-session-holder,.wb-session-pane,.agency-agent-body{display:flex;flex:1;flex-direction:column;min-width:120px;min-height:120px;position:relative}
       .agency-xterm-host,.terminal-surface{position:absolute;inset:0;overflow:hidden}
       .xterm-char-measure-element{position:absolute;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none}
@@ -584,42 +597,66 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     if (err.code !== 'ENOENT') throw err;
   }
 
-  // 6. Terminal focus: Ctrl+Shift+B opens exactly 1 browser tab, 0 terminals, no PTY leak
+  // 6. Terminal focus: Ctrl+Shift+B opens browser page selection menu (0 tabs created, no PTY leak), Escape dismisses cleanly
   await page.getByRole('tab', { name: /New Shell 11/ }).click();
   await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
   const termsBeforeNewBrowser = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
   const websBeforeNewBrowser = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
   await page.keyboard.press('Control+Shift+B');
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeNewBrowser), 'Ctrl+Shift+B from terminal opens browser tab');
+  await page.locator('.wb-browser-dest-picker').waitFor();
   await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeNewBrowser, 'Ctrl+Shift+B must not create a browser tab before page selection');
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeNewBrowser, 'Ctrl+Shift+B must not create a terminal');
   assert.equal(
     await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14') || m.data.includes('\x02'))),
     false,
     'Ctrl+T / Ctrl+Shift+B / Ctrl+W must not leak control characters into terminal PTY',
   );
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeNewBrowser, 'Escape on picker must not create a tab');
 
-  // 7. Embedded WebContentsView focus: Ctrl+Shift+B opens browser tab, and custom shortcut override synced via set-shortcuts rebinds WebContentsView dispatch!
-  await waitForNativeBrowserView({ requireFocused: false });
+  // 7. Embedded WebContentsView focus: Ctrl+Shift+B opens picker, detaches covered view & restores OS focus so Escape dismisses cleanly; confirming creates tab; custom shortcut override synced via set-shortcuts rebinds WebContentsView dispatch!
+  await page.getByRole('tab', { name: /Browser 1/ }).click();
+  await waitForNativeBrowserView({ urlIncludes: '/page-1', requireFocused: false });
   await desktop.evaluate(({ BrowserWindow }) => {
-    const views = BrowserWindow.getAllWindows()[0].contentView.children.filter((v) => v?.webContents && !v.webContents.isDestroyed());
-    views.at(-1)?.webContents.focus();
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed() && v.webContents.getURL().includes('/page-1'));
+    view?.webContents.focus();
   });
   const idsBeforeViewCreate = await getAttachedBrowserViewIds();
   const createdBeforeView = await page.evaluate(() => (window.createdWebTabs || []).length);
   const termsBeforeView = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
-  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] });
-  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeView), 'Ctrl+Shift+B from WebContentsView creates browser tab');
-  const createdTab7 = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
-  const createdOrigin7 = new URL(createdTab7.url).origin;
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-1' });
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await eventually(async () => desktop.evaluate(({ BrowserWindow }) => {
+    return BrowserWindow.getAllWindows()[0].contentView.children.filter((v) => v?.webContents && !v.webContents.isDestroyed()).length === 0;
+  }), 'covered WebContentsView detached for picker overlay');
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeView, 'Ctrl+Shift+B from WebContentsView must not create tab before selection');
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeView, 'Ctrl+Shift+B from WebContentsView must not create a terminal');
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeView, 'cancelling picker from WebContentsView must create 0 tabs');
+
+  // Re-trigger Ctrl+Shift+B from WebContentsView and confirm a local destination
+  await waitForNativeBrowserView({ urlIncludes: '/page-1', requireFocused: false });
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed() && v.webContents.getURL().includes('/page-1'));
+    view?.webContents.focus();
+  });
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-1' });
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/page-7`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
+  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeView), 'Ctrl+Shift+B from WebContentsView creates browser tab after confirmation');
   const view7Id = await waitForNativeBrowserView({
-    urlIncludes: createdOrigin7,
+    urlIncludes: '/page-7',
     excludeIds: idsBeforeViewCreate,
     requireFocused: true,
   });
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeView, 'Ctrl+Shift+B from WebContentsView must not create a terminal');
 
-  // Rebind tabs.newBrowser to Alt+B via desktop bridge set-shortcuts, verify old binding stops firing and Alt+B works in WebContentsView
+  // Rebind tabs.newBrowser to Alt+B via desktop bridge set-shortcuts, verify old binding stops firing and Alt+B opens picker from WebContentsView
   await page.evaluate(async () => {
     await window.workbench?.command?.({
       type: 'set-shortcuts',
@@ -630,14 +667,17 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   });
   await page.waitForTimeout(40);
   const createdBeforeCustom = await page.evaluate(() => (window.createdWebTabs || []).length);
-  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] }, { urlIncludes: createdOrigin7 });
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-7' });
   await page.waitForTimeout(60);
+  assert.equal(await page.locator('.wb-browser-dest-picker').count(), 0, 'unbound Ctrl+Shift+B must not open picker after override');
   assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeCustom, 'unbound Ctrl+Shift+B must not open browser tab after override');
-  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['alt'] }, { urlIncludes: createdOrigin7 });
-  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeCustom), 'custom Alt+B from WebContentsView opens browser tab');
-  const createdTabCustom = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['alt'] }, { urlIncludes: '/page-7' });
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/page-custom`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
+  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeCustom), 'custom Alt+B from WebContentsView opens browser tab after confirmation');
   await waitForNativeBrowserView({
-    urlIncludes: new URL(createdTabCustom.url).origin,
+    urlIncludes: '/page-custom',
     excludeIds: [...idsBeforeViewCreate, view7Id],
     requireFocused: true,
   });
@@ -646,7 +686,53 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   });
   await page.waitForTimeout(40);
 
-  // 8. Close all tabs (confirming Keep running when prompted for active terminals) -> empty workspace -> Ctrl+Shift+B opens browser tab, Ctrl+T opens terminal
+  // 7b. Real Electron cookie persistence & partition parity across manual "+" -> "Web Page" and Ctrl+Shift+B
+  // Custom URL cookie persistence (other -> persist:workbench-browser)
+  await page.getByRole('button', { name: 'Add tab', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Web Page', exact: true }).click();
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/auth-login`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
+  await eventually(async () => targetRequests.some((r) => r.path === '/auth-login'), 'manual auth-login navigation');
+
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/auth-check`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
+  await eventually(async () => targetRequests.some((r) => r.path === '/auth-check'), 'Ctrl+Shift+B auth-check navigation');
+  const authCheckReq = targetRequests.find((r) => r.path === '/auth-check');
+  assert.ok(authCheckReq.cookie.includes('wb_session=persisted_ok'), `Ctrl+Shift+B tab must share auth cookie, got "${authCheckReq.cookie}"`);
+
+  // Predefined page provider & partition parity (GitHub -> persist:workbench-github)
+  await page.getByRole('button', { name: 'Add tab', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Web Page', exact: true }).click();
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.getByRole('menuitem', { name: 'GitHub' }).click();
+  await page.locator('.wb-browser-dest-preview .wb-browser-dest-btn-primary').click();
+  await eventually(async () => page.evaluate(() => window.sent.some((m) => m.type === 'agency.webTab.create' && m.provider === 'github')), 'manual GitHub webTab.create');
+  const manualGithubCreate = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create' && m.provider === 'github').at(-1));
+  await eventually(async () => desktop.evaluate(({ webContents, session }) => {
+    const githubSess = session.fromPartition('persist:workbench-github');
+    return webContents.getAllWebContents().filter((wc) => wc.session === githubSess).length >= 1;
+  }), 'manual GitHub WebContentsView uses persist:workbench-github');
+
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.getByRole('menuitem', { name: 'GitHub' }).click();
+  await page.locator('.wb-browser-dest-preview .wb-browser-dest-btn-primary').click();
+  await eventually(async () => page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create' && m.provider === 'github').length >= 2), 'Ctrl+Shift+B GitHub webTab.create');
+  const shortcutGithubCreate = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create' && m.provider === 'github').at(-1));
+  assert.deepEqual(
+    { url: shortcutGithubCreate.url, provider: shortcutGithubCreate.provider, title: shortcutGithubCreate.title, targetPaneId: shortcutGithubCreate.targetPaneId },
+    { url: manualGithubCreate.url, provider: manualGithubCreate.provider, title: manualGithubCreate.title, targetPaneId: manualGithubCreate.targetPaneId },
+    'Ctrl+Shift+B and manual GitHub selection must create identical tabs',
+  );
+  await eventually(async () => desktop.evaluate(({ webContents, session }) => {
+    const githubSess = session.fromPartition('persist:workbench-github');
+    return webContents.getAllWebContents().filter((wc) => wc.session === githubSess).length >= 2;
+  }), 'Ctrl+Shift+B GitHub WebContentsView shares persist:workbench-github');
+
+  // 8. Close all tabs (confirming Keep running when prompted for active terminals) -> empty workspace -> Ctrl+Shift+B opens picker (cancelling creates 0, confirming creates browser tab), Ctrl+T opens terminal
   for (;;) {
     const cnt = await page.locator('.wb-pane-tabs [data-close]').count();
     if (cnt === 0) break;
@@ -673,10 +759,21 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
 
   const createdBeforeEmpty = await page.evaluate(() => (window.createdWebTabs || []).length);
   await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeEmpty);
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeEmpty);
+
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/page-empty`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
   await eventually(
     async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeEmpty),
-    'Ctrl+Shift+B in empty workspace creates browser tab',
+    'Ctrl+Shift+B in empty workspace creates browser tab after confirmation',
   );
+  await eventually(async () => targetRequests.some((r) => r.path === '/page-empty'), 'empty workspace browser page loaded');
   const createdTabEmpty = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
   const createdOriginEmpty = new URL(createdTabEmpty.url).origin;
   await page.locator('.wb-pane-tabs [role="tab"][aria-selected="true"]').waitFor();

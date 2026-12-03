@@ -663,12 +663,14 @@ test('Rapid consecutive Ctrl+Shift+T / Ctrl+T, focus contexts (terminal, editor,
   await page.keyboard.press('Control+t');
   await page.getByRole('tab', { name: /New Shell 15/ }).waitFor();
 
-  // 8. Ctrl+Shift+B (independent New browser tab shortcut) from terminal focus -> opens 1 browser tab, 0 new terminals, no PTY leak
+  // 8. Ctrl+Shift+B (independent New browser tab shortcut) from terminal focus -> opens browser page selection menu (0 tabs created until confirmed, no PTY leak)
   await page.locator('.xterm-helper-textarea').last().focus();
   const termsBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
+  const websBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
   await page.keyboard.press('Control+Shift+B');
-  await page.getByRole('tab', { name: /DuckDuckGo 16/ }).waitFor();
+  await page.locator('.wb-browser-dest-picker').waitFor();
   await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBefore, 'Ctrl+Shift+B must not create a browser tab before selection');
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore, 'Ctrl+Shift+B must not create a terminal');
   assert.equal(
     await page.evaluate(() => window.terminalInputs.some((m) => m.data.includes('\x17') || m.data.includes('\x14') || m.data.includes('\x02'))),
@@ -676,10 +678,54 @@ test('Rapid consecutive Ctrl+Shift+T / Ctrl+T, focus contexts (terminal, editor,
     'Ctrl+Shift+B must not leak control bytes into terminal input',
   );
 
-  // 9. Ctrl+Shift+B from tab bar focus
+  // Dismissing picker with Escape creates no tabs
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  await page.waitForTimeout(40);
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBefore, 'dismissing picker must not create a browser tab');
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
+
+  // Re-trigger Ctrl+Shift+B and select predefined ChatGPT favorite -> creates ChatGPT tab with identical payload to + -> Web Page
+  await page.locator('.xterm-helper-textarea').last().focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.getByRole('menuitem', { name: 'ChatGPT' }).click();
+  await page.locator('.wb-browser-dest-preview .wb-browser-dest-btn-primary').click();
+  await page.getByRole('tab', { name: /ChatGPT 16/ }).waitFor();
+  const shortcutCreatePayload = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').at(-1));
+  assert.equal(shortcutCreatePayload.url, 'https://chatgpt.com/');
+  assert.equal(shortcutCreatePayload.provider, 'chatgpt');
+  assert.equal(shortcutCreatePayload.title, 'ChatGPT');
+
+  // Compare with manual "+" -> "Web Page" -> "ChatGPT" -> "Open"
+  await page.getByRole('button', { name: 'Add tab', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Web Page', exact: true }).click();
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.getByRole('menuitem', { name: 'ChatGPT' }).click();
+  await page.locator('.wb-browser-dest-preview .wb-browser-dest-btn-primary').click();
+  await page.getByRole('tab', { name: /ChatGPT 17/ }).waitFor();
+  const manualCreatePayload = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').at(-1));
+  assert.deepEqual(
+    { url: shortcutCreatePayload.url, provider: shortcutCreatePayload.provider, title: shortcutCreatePayload.title, targetPaneId: shortcutCreatePayload.targetPaneId },
+    { url: manualCreatePayload.url, provider: manualCreatePayload.provider, title: manualCreatePayload.title, targetPaneId: manualCreatePayload.targetPaneId },
+    'Ctrl+Shift+B and manual + -> Web Page must produce identical webTab.create payloads for predefined pages',
+  );
+
+  // 9. Ctrl+Shift+B from tab bar focus: close button dismisses, then Search Engine creates tab
+  const websBeforeTabBar = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
   await page.getByRole('tab', { name: /New Shell 15/ }).focus();
   await page.keyboard.press('Control+Shift+B');
-  await page.getByRole('tab', { name: /DuckDuckGo 17/ }).waitFor();
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeTabBar);
+  await page.locator('.wb-browser-dest-close').click();
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeTabBar);
+
+  await page.getByRole('tab', { name: /New Shell 15/ }).focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('.wb-browser-dest-section-engine .wb-browser-dest-go-btn').click();
+  await page.getByRole('tab', { name: /DuckDuckGo 18/ }).waitFor();
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBefore);
 
   assert.deepEqual(errors, []);
@@ -891,9 +937,11 @@ test('Middle-mouse tab closure: closes active/inactive terminal, browser, and ed
     }, true);
   });
 
-  // Create a browser tab (DuckDuckGo 11) via Ctrl+Shift+B, then re-focus Shell A terminal
+  // Create a browser tab (DuckDuckGo 11) via Ctrl+Shift+B -> picker, then re-focus Shell A terminal
   await page.locator('.xterm-helper-textarea').last().focus();
   await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('.wb-browser-dest-section-engine .wb-browser-dest-go-btn').click();
   const webTabBtn = page.getByRole('tab', { name: /DuckDuckGo 11/ });
   await webTabBtn.waitFor();
   await page.getByRole('tab', { name: /Shell A/ }).click();

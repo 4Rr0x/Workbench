@@ -253,4 +253,28 @@ test('applyLayout returns OS focus to main window when focus moves from embedded
     views: [{ id: 'web-2', bounds: { x: 600, y: 0, width: 600, height: 800 } }],
   });
   assert.equal(winFocused, 3, 'main window must regain OS focus when focused web-1 detaches while web-2 stays visible');
+
+  // Case 4: Overlay covers focused view without changing focusedId (focusChanged === false, view detached)
+  childFocused = true;
+  state.views.set('web-1', view);
+  state.attachedViews.clear();
+  state.attachedViews.set('web-1', view);
+  state.layoutFocusedId = 'web-1';
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [],
+  });
+  assert.equal(winFocused, 4, 'main window must regain OS focus when overlay detaches focused WebContentsView even if focusedId is unchanged');
+
+  // Case 5: Geometry update while focused view stays attached with focusChanged === false must NOT steal focus
+  childFocused = true;
+  state.attachedViews.set('web-1', view);
+  state.layoutFocusedId = 'web-1';
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [{ id: 'web-1', bounds: { x: 0, y: 0, width: 1000, height: 800 } }],
+  });
+  assert.equal(winFocused, 4, 'normal geometry update keeping focused view attached must not steal focus back to main window');
 });
