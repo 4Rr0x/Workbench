@@ -1,7 +1,7 @@
 /**
  * Shared state machine for tab keyboard shortcuts:
  * - Ctrl+T -> new-tab-shortcut (opens terminal on release if W was not pressed)
- * - Ctrl+T+W -> new-browser-tab-shortcut (opens browser tab on W while Ctrl+T is held, cancels terminal)
+ * - Ctrl+T+W -> new-browser-tab-shortcut (opens browser page selection menu on W while Ctrl+T is held, cancels terminal)
  * - Ctrl+W -> close-shortcut (closes active tab immediately when T is not held)
  * - Ctrl+Shift+T -> reopen-tab-shortcut (reopens closed tab immediately)
  */

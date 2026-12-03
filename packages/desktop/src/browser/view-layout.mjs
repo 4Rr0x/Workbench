@@ -58,13 +58,18 @@ export function createViewLayout({ win, send, state }) {
     const targetViews = Array.isArray(command.views)
       ? command.views
       : (command.id && command.bounds ? [{ id: command.id, bounds: command.bounds }] : []);
+    const targetIds = new Set(targetViews.map(v => v.id));
 
     for (const item of targetViews) {
       lastAccessedAt.set(item.id, Date.now());
     }
 
-    const hadFocusedChild = focusChanged && [...attachedViews.values()].some(
-      (v) => !v.webContents.isDestroyed() && typeof v.webContents.isFocused === 'function' && v.webContents.isFocused(),
+    const hadFocusedChild = [...attachedViews.entries()].some(
+      ([id, v]) =>
+        !v.webContents.isDestroyed() &&
+        typeof v.webContents.isFocused === 'function' &&
+        v.webContents.isFocused() &&
+        (focusChanged || !targetIds.has(id)),
     );
     const restoreWindowFocus = () => {
       if (hadFocusedChild && windowPresenting() && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed() && typeof win.webContents.focus === 'function') {
@@ -83,7 +88,6 @@ export function createViewLayout({ win, send, state }) {
 
     const contentSize = win.getContentSize();
     const zoom = win.webContents.getZoomFactor();
-    const targetIds = new Set(targetViews.map(v => v.id));
 
     // 1. Detach views no longer visible
     for (const [attachedId, attachedView] of [...attachedViews.entries()]) {

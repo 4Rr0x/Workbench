@@ -152,6 +152,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   const [closing, setClosing] = useState<WorkspaceTab | null>(null);
   const [fileDialog, setFileDialog] = useState<null | { paneId: string; direction?: SplitDirection }>(null);
   const [filePathInput, setFilePathInput] = useState('');
+  const [browserPickerPaneId, setBrowserPickerPaneId] = useState<string | null>(null);
   const [unsavedTabIds, setUnsavedTabIds] = useState<ReadonlySet<string>>(
     () => new Set(editorDraftStore.listDirtyTabIds()),
   );
@@ -951,6 +952,31 @@ export const WorkspaceView = memo(function WorkspaceView({
   const workspaceClosedTabs = closedTabs.filter((tab) => tab.workspaceId === workspace.id);
   const detachedSessions = detachedActiveSessions(sessions, workspace.id);
 
+  useEffect(() => {
+    if (!activeWorkspace) {
+      setBrowserPickerPaneId(null);
+      return;
+    }
+    if (browserPickerPaneId && !findPaneNode(layout.tree, browserPickerPaneId)) {
+      setBrowserPickerPaneId(null);
+    }
+  }, [activeWorkspace, browserPickerPaneId, layout.tree]);
+
+  const openBrowserPickerForFocusedPane = () => {
+    if (!onlineRef.current || flight.current) return;
+    const currentLayout = layoutRef.current;
+    const maximizedPane = currentLayout.maximizedPaneId
+      ? findPaneNode(currentLayout.tree, currentLayout.maximizedPaneId)
+      : null;
+    const targetPane =
+      maximizedPane ??
+      findPaneNode(currentLayout.tree, currentLayout.focusedPaneId) ??
+      getPaneNodes(currentLayout.tree)[0];
+    if (!targetPane) return;
+    creationTarget.current = targetPane.id;
+    setBrowserPickerPaneId(targetPane.id);
+  };
+
   const shortcutActions = useRef({
     addTerminal: () => {},
     addBrowserTab: () => {},
@@ -967,11 +993,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   shortcutActions.current = {
     addTerminal: () => { void add('terminal', undefined, undefined, true); },
     addBrowserTab: () => {
-      void createBrowserTab(undefined, {
-        url: browserSettings.searchEngine.homeUrl,
-        title: browserSettings.searchEngine.name,
-        provider: 'other',
-      });
+      openBrowserPickerForFocusedPane();
     },
     addAgent: () => { void add('agent', undefined, undefined, true); },
     reopenClosed: () => { void reopenClosedTab(); },
@@ -1201,6 +1223,8 @@ export const WorkspaceView = memo(function WorkspaceView({
           browserToolbarOpen={browserToolbarOpen}
           onToggleBrowserToolbar={handleToggleBrowserToolbar}
           onExpandBrowserToolbar={handleExpandBrowserToolbar}
+          browserPickerPaneId={browserPickerPaneId}
+          onBrowserPickerPaneChange={setBrowserPickerPaneId}
           activeWorkspace={activeWorkspace}
         />
         <PersistentSessionPanes

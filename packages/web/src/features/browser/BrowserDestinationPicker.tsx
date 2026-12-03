@@ -10,7 +10,7 @@
  * 4. Other section: Independent URL input with dark-orange Go (→) button.
  */
 
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import type { BrowserFavorite, SearchEngine, WebTabProvider } from '@anvilary/workbench-shared';
 import {
   DEFAULT_SEARCH_ENGINES,
@@ -95,6 +95,7 @@ export function BrowserDestinationPicker({
   const [urlInput, setUrlInput] = useState<string>('');
   const [selectedEngineId, setSelectedEngineId] = useState<string>(searchEngine.id);
   const [error, setError] = useState<string | null>(null);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
 
   const availableEngines = (searchEngines && searchEngines.length > 0)
     ? searchEngines
@@ -105,8 +106,17 @@ export function BrowserDestinationPicker({
   const activeEngine = availableEngines.find((e) => e.id === selectedEngineId) ?? searchEngine;
 
   useEffect(() => {
+    if (mode !== 'list') return;
+    const node = pickerRef.current;
+    if (node && !node.contains(document.activeElement)) {
+      node.focus({ preventScroll: true });
+    }
+  }, [mode]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         if (mode !== 'list') {
           setMode('list');
@@ -371,6 +381,8 @@ export function BrowserDestinationPicker({
   // List Mode (Default): 1. Title + Close, 2. Favorites, 3. Search Engine, 4. Other
   return (
     <div
+      ref={pickerRef}
+      tabIndex={-1}
       className="wb-browser-dest-picker"
       role="menu"
       aria-label={t('agency.browser.pickerTitle')}

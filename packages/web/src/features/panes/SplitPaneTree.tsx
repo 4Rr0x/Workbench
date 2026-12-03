@@ -87,6 +87,8 @@ interface Props {
   onSelectBrowserOther?: (paneId: string) => void;
   favicons?: Record<string, string>;
   onCreateBrowserTab?: (paneId: string, options: { url: string; title?: string; provider?: WebTabProvider }) => void;
+  browserPickerPaneId?: string | null;
+  onBrowserPickerPaneChange?: (paneId: string | null) => void;
   activeWorkspace?: boolean;
 }
 
@@ -490,7 +492,21 @@ function SplitStructure(props: Props & { holders: Map<string, HTMLDivElement> })
 
 /** Stable portal containers keep pane contents mounted when leaves exchange tree positions. */
 export function SplitPaneTree(props: Props): JSX.Element {
-  const [browserPickerPaneId, setBrowserPickerPaneId] = useState<string | null>(null);
+  const [internalBrowserPickerPaneId, setInternalBrowserPickerPaneId] = useState<string | null>(null);
+  const isControlledBrowserPicker = props.onBrowserPickerPaneChange !== undefined;
+  const browserPickerPaneId = isControlledBrowserPicker
+    ? (props.browserPickerPaneId ?? null)
+    : internalBrowserPickerPaneId;
+  const setBrowserPickerPaneId = useCallback(
+    (paneId: string | null) => {
+      if (isControlledBrowserPicker) {
+        props.onBrowserPickerPaneChange?.(paneId);
+      } else {
+        setInternalBrowserPickerPaneId(paneId);
+      }
+    },
+    [isControlledBrowserPicker, props.onBrowserPickerPaneChange],
+  );
   const holders = useRef(new Map<string, HTMLDivElement>());
   const panes = getPaneNodes(props.node);
   for (const pane of panes) {
@@ -511,7 +527,7 @@ export function SplitPaneTree(props: Props): JSX.Element {
   const handleAddWebTabClick = useCallback((paneId: string) => {
     setBrowserPickerPaneId(paneId);
     props.onAddWebTabClick?.(paneId);
-  }, [props.onAddWebTabClick]);
+  }, [props.onAddWebTabClick, setBrowserPickerPaneId]);
 
   return <>
     <SplitStructure {...props} onAddWebTabClick={handleAddWebTabClick} holders={holders.current} />
@@ -521,7 +537,10 @@ export function SplitPaneTree(props: Props): JSX.Element {
         onAddWebTabClick={handleAddWebTabClick}
         node={pane}
         browserPickerOpen={browserPickerPaneId === pane.id}
-        onOpenBrowserPicker={() => setBrowserPickerPaneId(pane.id)}
+        onOpenBrowserPicker={() => {
+          setBrowserPickerPaneId(pane.id);
+          props.onAddWebTabClick?.(pane.id);
+        }}
         onCloseBrowserPicker={() => setBrowserPickerPaneId(null)}
       />,
       holders.current.get(pane.id)!,
