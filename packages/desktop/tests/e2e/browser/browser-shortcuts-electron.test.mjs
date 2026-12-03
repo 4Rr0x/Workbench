@@ -153,6 +153,7 @@ function Harness() {
       const created = makeWebTab(newTabId, (message.title || 'Browser') + ' ' + n, message.url || (window.__TARGET_ORIGIN + '/page-new-' + n), n, true);
       const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
       const nextWeb = [...snap.webTabs.map((w) => ({ ...w, selected: false })), created];
+      window.createdWebTabs = [...(window.createdWebTabs || []), created];
       ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb };
       setSessions(nextSessions);
       setWebTabs(nextWeb);
@@ -388,14 +389,96 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   // Wait for Browser 1 WebContentsView to load initial page-1 and /cached.js
   await eventually(async () => targetRequests.some((r) => r.path === '/page-1'), 'initial Browser 1 navigation');
 
-  const sendKeyToFocusedWebContents = async (keyEvent) => {
-    await desktop.evaluate(({ webContents, BrowserWindow }, ev) => {
+  const waitForNativeBrowserView = async ({
+    urlIncludes,
+    excludeIds = [],
+    requireLoaded = false,
+    requireFocused = true,
+    timeoutMs = 8000,
+  } = {}) => {
+    const deadline = Date.now() + timeoutMs;
+    let lastDiagnostic = 'not yet evaluated';
+    do {
+      const result = await desktop.evaluate(({ webContents, BrowserWindow }, opts) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (!win || win.isDestroyed()) {
+          return { ready: false, diagnostic: 'BrowserWindow does not exist or is destroyed' };
+        }
+        const attached = win.contentView.children.filter(
+          (v) => v?.webContents && !v.webContents.isDestroyed() && !opts.excludeIds.includes(v.webContents.id),
+        );
+        if (attached.length === 0) {
+          return { ready: false, diagnostic: 'no non-destroyed matching WebContentsView attached to BrowserWindow.contentView.children' };
+        }
+        const urls = attached.map((v) => `${v.webContents.id}:${v.webContents.getURL()}`);
+        const view = opts.urlIncludes
+          ? attached.find((v) => v.webContents.getURL().includes(opts.urlIncludes))
+          : attached.at(-1);
+        if (!view) {
+          return {
+            ready: false,
+            diagnostic: `no attached WebContentsView matching url substring "${opts.urlIncludes}" (attached: ${urls.join(', ')})`,
+          };
+        }
+        if (opts.requireLoaded && view.webContents.isLoading()) {
+          return {
+            ready: false,
+            diagnostic: `target WebContentsView id=${view.webContents.id} (${view.webContents.getURL()}) is still loading`,
+          };
+        }
+        if (opts.requireFocused) {
+          const focused = webContents.getFocusedWebContents();
+          if (!focused || focused.isDestroyed()) {
+            return {
+              ready: false,
+              diagnostic: `no focused WebContents while waiting for view id=${view.webContents.id} (${view.webContents.getURL()})`,
+            };
+          }
+          if (focused.id !== view.webContents.id) {
+            return {
+              ready: false,
+              diagnostic: `keyboard focus held by WebContents id=${focused.id} (${focused.getURL()}), expected view id=${view.webContents.id} (${view.webContents.getURL()})`,
+            };
+          }
+        }
+        return { ready: true, webContentsId: view.webContents.id };
+      }, { urlIncludes, excludeIds, requireLoaded, requireFocused });
+      if (result.ready) return result.webContentsId;
+      lastDiagnostic = result.diagnostic;
+      if (Date.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, 40));
+    } while (true);
+    assert.fail(`Timed out waiting for native WebContentsView readiness: ${lastDiagnostic}`);
+  };
+
+  const getAttachedBrowserViewIds = () => desktop.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win || win.isDestroyed()) return [];
+    return win.contentView.children
+      .filter((v) => v?.webContents && !v.webContents.isDestroyed())
+      .map((v) => v.webContents.id);
+  });
+
+  const sendKeyToFocusedWebContents = async (keyEvent, options = {}) => {
+    const { urlIncludes, requireLoaded = false, timeoutMs = 8000 } = options;
+    const expectedId = await waitForNativeBrowserView({ urlIncludes, requireLoaded, requireFocused: true, timeoutMs });
+    await desktop.evaluate(({ webContents, BrowserWindow }, { ev, id }) => {
       const win = BrowserWindow.getAllWindows()[0];
-      const view = win.contentView.children.find((v) => v.webContents);
-      const focused = webContents.getFocusedWebContents() || view?.webContents;
+      if (!win || win.isDestroyed()) {
+        throw new Error('Expected active BrowserWindow before sending keyboard input');
+      }
+      const attached = win.contentView.children.filter((v) => v?.webContents && !v.webContents.isDestroyed());
+      const view = attached.find((v) => v.webContents.id === id);
+      if (!view) {
+        throw new Error(`Target native WebContentsView id=${id} is no longer attached`);
+      }
+      const focused = webContents.getFocusedWebContents();
+      if (!focused || focused.isDestroyed() || focused.id !== view.webContents.id) {
+        throw new Error(`Expected focused native WebContentsView id=${view.webContents.id}, got id=${focused?.id ?? 'none'}`);
+      }
       focused.sendInputEvent({ ...ev, type: 'keyDown' });
       focused.sendInputEvent({ ...ev, type: 'keyUp' });
-    }, keyEvent);
+    }, { ev: keyEvent, id: expectedId });
   };
 
   const countPath = (pathname) => targetRequests.filter((r) => r.path === pathname).length;
@@ -403,39 +486,34 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   const countCachedJs = () => countPath('/cached.js');
 
   // 1. Focus inside embedded Browser 1 WebContentsView and test F5, Ctrl+R, Ctrl+F5, Ctrl+Shift+R
+  await waitForNativeBrowserView({ urlIncludes: '/page-1', requireFocused: false });
   await desktop.evaluate(({ BrowserWindow }) => {
-    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v.webContents);
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed() && v.webContents.getURL().includes('/page-1'));
     view.webContents.focus();
   });
-  await eventually(async () => desktop.evaluate(({ webContents, BrowserWindow }) => {
-    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v.webContents);
-    return view && webContents.getFocusedWebContents()?.id === view.webContents.id;
-  }), 'Browser 1 WebContentsView focus');
+  await waitForNativeBrowserView({ urlIncludes: '/page-1', requireLoaded: true, requireFocused: true });
 
   const beforeReloads = await countPage1();
-  const waitLoaded = () => eventually(async () => desktop.evaluate(({ BrowserWindow }) => {
-    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v.webContents);
-    return view && !view.webContents.isLoading();
-  }), 'WebContentsView idle after load');
+  const waitLoaded = () => waitForNativeBrowserView({ urlIncludes: '/page-1', requireLoaded: true, requireFocused: false });
   await waitLoaded();
   const cachedHitsInitial = await countCachedJs();
   assert.equal(cachedHitsInitial, 1, 'initial load must cache /cached.js once');
 
-  await sendKeyToFocusedWebContents({ keyCode: 'F5', modifiers: [] });
+  await sendKeyToFocusedWebContents({ keyCode: 'F5', modifiers: [] }, { urlIncludes: '/page-1', requireLoaded: true });
   await eventually(async () => (await countPage1()) === beforeReloads + 1, 'F5 reload in WebContentsView');
   await waitLoaded();
 
-  await sendKeyToFocusedWebContents({ keyCode: 'R', modifiers: ['control'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'R', modifiers: ['control'] }, { urlIncludes: '/page-1', requireLoaded: true });
   await eventually(async () => (await countPage1()) === beforeReloads + 2, 'Ctrl+R reload in WebContentsView');
   await waitLoaded();
   assert.equal(await countCachedJs(), 1, 'normal F5 / Ctrl+R must reuse cached /cached.js');
 
-  await sendKeyToFocusedWebContents({ keyCode: 'F5', modifiers: ['control'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'F5', modifiers: ['control'] }, { urlIncludes: '/page-1', requireLoaded: true });
   await eventually(async () => (await countPage1()) === beforeReloads + 3, 'Ctrl+F5 cache-bypass reload');
   await waitLoaded();
   assert.equal(await countCachedJs(), 2, 'Ctrl+F5 must bypass HTTP cache for /cached.js');
 
-  await sendKeyToFocusedWebContents({ keyCode: 'R', modifiers: ['control', 'shift'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'R', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-1', requireLoaded: true });
   await eventually(async () => (await countPage1()) === beforeReloads + 4, 'Ctrl+Shift+R cache-bypass reload');
   await waitLoaded();
   assert.equal(await countCachedJs(), 3, 'Ctrl+Shift+R must bypass HTTP cache for /cached.js');
@@ -448,11 +526,12 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   assert.equal(shellLoadCount, 1);
 
   // 3. Focus back inside embedded Browser 1 WebContentsView -> Ctrl+T opens New Shell 11!
+  await waitForNativeBrowserView({ urlIncludes: '/page-1', requireFocused: false });
   await desktop.evaluate(({ BrowserWindow }) => {
-    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v.webContents);
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed() && v.webContents.getURL().includes('/page-1'));
     view.webContents.focus();
   });
-  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] }, { urlIncludes: '/page-1' });
   await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
 
   // 4. Close New Shell 11 (confirms Keep running via safe close dialog), Browser 1, and Browser 2, then press Ctrl+Shift+T three times (even as browser restoration moves focus into WebContentsView!)
@@ -464,18 +543,14 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   await page.getByRole('button', { name: 'Close Browser 2', exact: true }).click();
   await page.getByRole('tab', { name: /Browser 2/ }).waitFor({ state: 'detached' });
 
-  // Fire Ctrl+Shift+T from active WebContentsView or main window across all 3 closed tabs
+  // Fire Ctrl+Shift+T across all 3 closed tabs, waiting for each reopened native WebContentsView to attach and take focus
   await page.keyboard.press('Control+Shift+T');
   await page.getByRole('tab', { name: /Browser 2/ }).waitFor();
 
-  // Wait briefly for WebContentsView focus transfer, then send second Ctrl+Shift+T via focused WebContents!
-  await eventually(async () => desktop.evaluate(({ BrowserWindow }) => {
-    return BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents);
-  }), 'Browser 2 view attached after reopen');
-  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control', 'shift'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-2' });
   await page.getByRole('tab', { name: /Browser 1/ }).waitFor();
 
-  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control', 'shift'] });
+  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control', 'shift'] }, { urlIncludes: '/page-1' });
   await page.getByRole('tab', { name: /New Shell 11/ }).waitFor();
 
   // 5. Switch to Shell 1 terminal: Ctrl+R and F5 pass through (never reload browser or shell), OSC 52 writes to REAL OS clipboard!
@@ -525,19 +600,23 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
   );
 
   // 7. Embedded WebContentsView focus: Ctrl+Shift+B opens browser tab, and custom shortcut override synced via set-shortcuts rebinds WebContentsView dispatch!
-  await eventually(async () => desktop.evaluate(({ BrowserWindow }) => {
-    return BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents);
-  }), 'new browser WebContentsView attached');
+  await waitForNativeBrowserView({ requireFocused: false });
   await desktop.evaluate(({ BrowserWindow }) => {
-    const views = BrowserWindow.getAllWindows()[0].contentView.children.filter((v) => v.webContents);
+    const views = BrowserWindow.getAllWindows()[0].contentView.children.filter((v) => v?.webContents && !v.webContents.isDestroyed());
     views.at(-1)?.webContents.focus();
   });
-  await page.waitForTimeout(50);
-  const websBeforeView = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
+  const idsBeforeViewCreate = await getAttachedBrowserViewIds();
+  const createdBeforeView = await page.evaluate(() => (window.createdWebTabs || []).length);
   const termsBeforeView = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length);
   await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] });
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeView), 'Ctrl+Shift+B from WebContentsView opens browser tab');
-  await page.waitForTimeout(80);
+  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeView), 'Ctrl+Shift+B from WebContentsView creates browser tab');
+  const createdTab7 = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
+  const createdOrigin7 = new URL(createdTab7.url).origin;
+  const view7Id = await waitForNativeBrowserView({
+    urlIncludes: createdOrigin7,
+    excludeIds: idsBeforeViewCreate,
+    requireFocused: true,
+  });
   assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.session.create').length), termsBeforeView, 'Ctrl+Shift+B from WebContentsView must not create a terminal');
 
   // Rebind tabs.newBrowser to Alt+B via desktop bridge set-shortcuts, verify old binding stops firing and Alt+B works in WebContentsView
@@ -550,12 +629,18 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     });
   });
   await page.waitForTimeout(40);
-  const websBeforeCustom = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
-  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] });
+  const createdBeforeCustom = await page.evaluate(() => (window.createdWebTabs || []).length);
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['control', 'shift'] }, { urlIncludes: createdOrigin7 });
   await page.waitForTimeout(60);
-  assert.equal(await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length), websBeforeCustom, 'unbound Ctrl+Shift+B must not open browser tab after override');
-  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['alt'] });
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websBeforeCustom), 'custom Alt+B from WebContentsView opens browser tab');
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeCustom, 'unbound Ctrl+Shift+B must not open browser tab after override');
+  await sendKeyToFocusedWebContents({ keyCode: 'B', modifiers: ['alt'] }, { urlIncludes: createdOrigin7 });
+  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeCustom), 'custom Alt+B from WebContentsView opens browser tab');
+  const createdTabCustom = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
+  await waitForNativeBrowserView({
+    urlIncludes: new URL(createdTabCustom.url).origin,
+    excludeIds: [...idsBeforeViewCreate, view7Id],
+    requireFocused: true,
+  });
   await page.evaluate(async () => {
     await window.workbench?.command?.({ type: 'set-shortcuts', overrides: {} });
   });
@@ -573,9 +658,31 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     await page.waitForTimeout(20);
   }
   await page.locator('.wb-empty-pane-chooser').waitFor();
-  const websEmptyBefore = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.webTab.create').length);
+  await eventually(
+    () => desktop.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return !win || win.isDestroyed() || win.contentView.children.every((v) => !v?.webContents);
+    }),
+    'all native browser views detached in empty workspace',
+  );
+  // Missing native WebContentsView must reject explicitly without falling back to BrowserWindow.webContents
+  await assert.rejects(
+    () => sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] }, { timeoutMs: 120 }),
+    /Timed out waiting for native WebContentsView readiness/,
+  );
+
+  const createdBeforeEmpty = await page.evaluate(() => (window.createdWebTabs || []).length);
   await page.keyboard.press('Control+Shift+B');
-  await eventually(async () => page.evaluate((n) => window.sent.filter((m) => m.type === 'agency.webTab.create').length === n + 1, websEmptyBefore), 'Ctrl+Shift+B in empty workspace opens browser tab');
-  await sendKeyToFocusedWebContents({ keyCode: 'T', modifiers: ['control'] });
+  await eventually(
+    async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBeforeEmpty),
+    'Ctrl+Shift+B in empty workspace creates browser tab',
+  );
+  const createdTabEmpty = await page.evaluate(() => (window.createdWebTabs || []).at(-1));
+  const createdOriginEmpty = new URL(createdTabEmpty.url).origin;
+  await page.locator('.wb-pane-tabs [role="tab"][aria-selected="true"]').waitFor();
+  await sendKeyToFocusedWebContents(
+    { keyCode: 'T', modifiers: ['control'] },
+    { urlIncludes: createdOriginEmpty },
+  );
   await page.getByRole('tab', { name: /New Shell/ }).waitFor();
 });
